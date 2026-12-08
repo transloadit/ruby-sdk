@@ -11,6 +11,8 @@ A **Ruby** Integration for [Transloadit](https://transloadit.com)'s file uploadi
 
 This is a **Ruby** SDK to make it easy to talk to the [Transloadit](https://transloadit.com) REST API.
 
+_If you run Ruby on Rails and are looking to integrate with the browser for file uploads, checkout the [rails-sdk](https://github.com/transloadit/rails-sdk)._
+
 ## Install
 
 ```bash
@@ -58,13 +60,17 @@ options.to_json
 
 In the browser, return that response from Uppy's
 [`assemblyOptions`](https://uppy.io/docs/transloadit/#assemblyoptions) callback.
-Keep `params` as a string so Uppy sends the same bytes the server signed. Keep
-the Auth Secret on the server.
+The response contains `params`, the JSON string with your Assembly instructions
+and signed `fields`, and `signature`, its prefixed HMAC. Keep `params` as a string
+so Uppy sends the same bytes the server signed. Keep the Auth Secret on the
+server and give files to the uploader.
 
-Use `steps:` to supply inline instructions. The helper generates a fresh
-`nonce` and sets `auth.expires` using the client's `duration` (five minutes by
-default). Pass `expires:` to use an explicit API expiry timestamp or `nonce:`
-to supply your own unique value. Request signatures default to `sha384:`.
+Use `steps:` to supply inline instructions that can be shared with the browser.
+Keep credentials in a saved Template or reference stored Template Credentials
+from your steps. The helper generates a fresh `nonce` and sets `auth.expires`
+using the client's `duration` (five minutes by default). You can set an explicit
+expiry with `expires: '2030-01-02T03:04:05Z'` and supply your own unique `nonce:`.
+Request signatures default to `sha384:`.
 Set `algorithm:` to select `sha1`, `sha256`, `sha384`, or `sha512` according to
 your [Auth Key settings](https://transloadit.com/docs/api/authentication/).
 
@@ -361,12 +367,16 @@ header for that algorithm, even when the form includes a valid legacy signature.
 During migration you can pass the header without `algorithm:` to verify either
 header algorithm when present and accept legacy deliveries when it is absent.
 
+In Rails, pass `request.request_parameters` for the POST form fields and use
+`request.headers['Transloadit-Signature']` for the header.
+
 The helper accepts string or symbol form keys and also recognizes the `sha1:`
 prefix on the legacy form field. It compares the HMAC in constant time and
 raises `Transloadit::Exception::InvalidSignature` for missing, malformed, or
 mismatched authentication. Configure the Auth Secret from a trusted source.
 An absent secret raises `Transloadit::Exception::MissingSecret`. Authenticated
-invalid JSON raises `MultiJson::ParseError`.
+invalid JSON raises `MultiJson::ParseError`. Authenticated JSON without an
+Assembly status code raises `Transloadit::Exception::InvalidNotification`.
 
 Process each verified Assembly ID idempotently to handle retries and replays.
 

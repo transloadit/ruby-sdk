@@ -22,6 +22,10 @@ module Transloadit::Exception
     end
   end
 
+  # Exception raised when authenticated JSON lacks an Assembly status code.
+  class InvalidNotification < StandardError
+  end
+
   #
   # Exception raised when Rate limit error response is returned from the API.
   # See {Rate Limiting}[https://transloadit.com/docs/api-docs/#rate-limiting]

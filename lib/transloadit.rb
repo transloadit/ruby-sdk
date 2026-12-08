@@ -103,7 +103,7 @@ class Transloadit
   # @raise [Transloadit::Exception::MissingSecret] if the client has no Auth Secret
   def signed_assembly_params(
     template_id: nil, steps: nil, notify_url: nil, fields: nil,
-    expires: nil, nonce: SecureRandom.uuid, algorithm: "sha384"
+    expires: nil, nonce: nil, algorithm: "sha384"
   )
     unless secret.is_a?(String) && !secret.empty?
       raise Transloadit::Exception::MissingSecret, "An Auth Secret is required to sign Assembly params"
@@ -111,8 +111,14 @@ class Transloadit
     unless %w[sha1 sha256 sha384 sha512].include?(algorithm)
       raise ArgumentError, "Unsupported Assembly signature algorithm"
     end
+    if fields&.any? { |_, value| value.respond_to?(:read) }
+      raise ArgumentError, "Signed Assembly fields must contain metadata. Pass files to the browser uploader."
+    end
 
-    instructions = assembly(template_id: template_id, steps: steps, notify_url: notify_url, fields: fields, nonce: nonce).to_hash
+    instructions = assembly(
+      template_id: template_id, steps: steps, notify_url: notify_url,
+      fields: fields, nonce: nonce || SecureRandom.uuid
+    ).to_hash
     instructions[:auth][:expires] = expires unless expires.nil?
     params = MultiJson.dump(instructions)
     {params: params, signature: "#{algorithm}:#{OpenSSL::HMAC.hexdigest(algorithm, secret, params)}"}
@@ -179,13 +185,21 @@ class Transloadit
   # @return [Hash] the verified Assembly status
   # @raise [Transloadit::Exception::MissingSecret] if the client has no Auth Secret
   # @raise [Transloadit::Exception::InvalidSignature] if authentication fails
+  # @raise [Transloadit::Exception::InvalidNotification] if the authenticated JSON lacks a status code
   # @raise [MultiJson::ParseError] if the authenticated body contains invalid JSON
   #
   def verify_notification!(fields = nil, header_signature: nil, algorithm: nil, **form_fields)
     raise Transloadit::Exception::MissingSecret unless secret.is_a?(String) && !secret.empty?
+    unless algorithm.nil? || %w[sha256 sha384].include?(algorithm)
+      raise ArgumentError, "Notification header algorithm must be sha256 or sha384"
+    end
 
     # Preserve calls that pass the form fields as keyword arguments.
-    fields = form_fields if fields.nil?
+    if fields.nil?
+      fields = form_fields
+    elsif !form_fields.empty?
+      raise ArgumentError, "Pass notification form fields as a hash or as keywords"
+    end
     raise Transloadit::Exception::InvalidSignature unless fields.is_a?(Hash)
 
     payload = fields["transloadit"] || fields[:transloadit]
@@ -210,7 +224,13 @@ class Transloadit
       raise Transloadit::Exception::InvalidSignature
     end
 
-    MultiJson.load(payload)
+    status = MultiJson.load(payload)
+    # The webhook schema allows a missing or null Assembly ID. The status code
+    # distinguishes a status from other signed JSON, including instructions.
+    if status.is_a?(Hash) && status.values_at("ok", "error", :ok, :error).any? { |code| code.is_a?(String) && !code.empty? }
+      return status
+    end
+    raise Transloadit::Exception::InvalidNotification, "Expected an Assembly status with an ok or error code"
   end
 
   # @param workspace [String] Workspace slug

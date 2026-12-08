@@ -1,4 +1,5 @@
 require "test_helper"
+require "stringio"
 
 describe Transloadit do
   before do
@@ -41,7 +42,7 @@ describe Transloadit do
       step = @client.step("resize", "/image/resize", width: 320)
       with_singleton_method(Time, :now, proc { Time.utc(2029, 1, 2, 3, 0, 0) }) do
         first = JSON.parse(@client.signed_assembly_params(steps: step).fetch(:params))
-        second = JSON.parse(@client.signed_assembly_params(steps: step).fetch(:params))
+        second = JSON.parse(@client.signed_assembly_params(steps: step, nonce: nil).fetch(:params))
 
         _(first.fetch("steps")).must_equal({"resize" => {"robot" => "/image/resize", "width" => 320}})
         _(first.dig("auth", "expires")).must_equal "2029/01/02 03:05:00+00:00"
@@ -59,6 +60,12 @@ describe Transloadit do
       client = Transloadit.new(key: "workspace-key", secret: "")
 
       assert_raises(Transloadit::Exception::MissingSecret) { client.signed_assembly_params(**@options) }
+    end
+
+    it "must reject files supplied as signed metadata" do
+      assert_raises ArgumentError do
+        @client.signed_assembly_params(**@options, fields: {upload: StringIO.new("file bytes")})
+      end
     end
   end
 
@@ -179,6 +186,36 @@ describe Transloadit do
       assert_raises Transloadit::Exception::InvalidSignature do
         @client.verify_notification!({transloadit: @payload + "\n"}, header_signature: @sha384)
       end
+    end
+
+    it "must report invalid verifier configuration separately from authentication failures" do
+      fields = {transloadit: @payload, signature: @signature}
+
+      assert_raises ArgumentError do
+        @client.verify_notification!(fields, notification_signature_algo: "sha384")
+      end
+      assert_raises ArgumentError do
+        @client.verify_notification!(fields, header_signature: @sha384, algorithm: "sha512")
+      end
+    end
+
+    it "must reject authenticated JSON without an Assembly status code" do
+      fields = {transloadit: '{"assembly_id":"assembly-id"}'}
+      signature = "sha384:f9483bcb7296ab51964457e1ffbc4c57472b6e160faf9cb05cf134216d2360d27195467ddd5bffe9f5dc94b8f5f66cbb"
+
+      assert_raises Transloadit::Exception::InvalidNotification do
+        @client.verify_notification!(fields, header_signature: signature, algorithm: "sha384")
+      end
+    end
+
+    it "must accept a signed Assembly error status with a null Assembly ID" do
+      fields = {transloadit: '{"error":"ASSEMBLY_CRASHED","assembly_id":null}'}
+      signature = "sha256:3d3aa418ea329744a88698b3dd2771eea19b0e6c18751e039533ee55a5442bfa"
+
+      status = @client.verify_notification!(fields, header_signature: signature, algorithm: "sha256")
+
+      _(status.fetch("error")).must_equal "ASSEMBLY_CRASHED"
+      assert_nil status.fetch("assembly_id")
     end
   end
 
