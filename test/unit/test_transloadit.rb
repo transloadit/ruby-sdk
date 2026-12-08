@@ -195,6 +195,9 @@ describe Transloadit do
         @client.verify_notification!(fields, notification_signature_algo: "sha384")
       end
       assert_raises ArgumentError do
+        @client.verify_notification!(**fields, notification_signature_algo: "sha384")
+      end
+      assert_raises ArgumentError do
         @client.verify_notification!(fields, header_signature: @sha384, algorithm: "sha512")
       end
     end

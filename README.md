@@ -346,7 +346,6 @@ form fields with the original `transloadit` JSON string.
 ```ruby
 # The original POST form values, without parsing or reserializing the JSON first.
 status = transloadit.verify_notification!(request.POST)
-assembly_id = status.fetch('assembly_id')
 ```
 
 If your Auth Key sets `notification_signature_algo`, require the
@@ -359,7 +358,6 @@ status = transloadit.verify_notification!(
   header_signature: request.get_header('HTTP_TRANSLOADIT_SIGNATURE'),
   algorithm: 'sha384'
 )
-assembly_id = status.fetch('assembly_id')
 ```
 
 Set `algorithm:` to `'sha256'` for a SHA-256 header. Setting it requires a valid
@@ -378,7 +376,8 @@ An absent secret raises `Transloadit::Exception::MissingSecret`. Authenticated
 invalid JSON raises `MultiJson::ParseError`. Authenticated JSON without an
 Assembly status code raises `Transloadit::Exception::InvalidNotification`.
 
-Process each verified Assembly ID idempotently to handle retries and replays.
+Use `status['assembly_id']` to process deliveries idempotently when the ID is
+present. Handle a missing or null ID before updating any Assembly.
 
 ### 7. Other Assembly methods
 

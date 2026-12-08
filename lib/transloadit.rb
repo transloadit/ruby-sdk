@@ -196,6 +196,9 @@ class Transloadit
 
     # Preserve calls that pass the form fields as keyword arguments.
     if fields.nil?
+      unless (form_fields.keys - %i[transloadit signature] - %w[transloadit signature]).empty?
+        raise ArgumentError, "Unexpected notification verification keyword"
+      end
       fields = form_fields
     elsif !form_fields.empty?
       raise ArgumentError, "Pass notification form fields as a hash or as keywords"
