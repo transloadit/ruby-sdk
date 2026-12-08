@@ -120,7 +120,8 @@ class Transloadit
       fields: fields, nonce: nonce || SecureRandom.uuid
     ).to_hash
     instructions[:auth][:expires] = expires unless expires.nil?
-    params = MultiJson.dump(instructions)
+    # Multipart form encoders can normalize line endings in pretty-printed JSON.
+    params = JSON.generate(instructions)
     {params: params, signature: "#{algorithm}:#{OpenSSL::HMAC.hexdigest(algorithm, secret, params)}"}
   end
 

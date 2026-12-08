@@ -32,6 +32,24 @@ describe Transloadit do
       _(signed).must_equal({params: params, signature: signature})
     end
 
+    it "must preserve the signature through multipart encoding with pretty printing enabled" do
+      original_dump_options = MultiJson.dump_options
+      MultiJson.dump_options = {pretty: true}
+
+      caption = "café\r\nline 2\nline 3"
+      signed = @client.signed_assembly_params(**@options, fields: {caption: caption})
+      params = signed.fetch(:params)
+      # Browsers normalize line endings in multipart form values to CRLF.
+      submitted_params = params.gsub(/\r\n|\r|\n/, "\r\n")
+      digest = OpenSSL::HMAC.hexdigest("sha384", @client.secret, submitted_params)
+
+      _(signed.fetch(:signature)).must_equal "sha384:#{digest}"
+      _(params).must_equal JSON.generate(JSON.parse(params))
+      _(JSON.parse(params).dig("fields", "caption")).must_equal caption
+    ensure
+      MultiJson.dump_options = original_dump_options
+    end
+
     it "must support SHA-256 request signatures" do
       signed = @client.signed_assembly_params(**@options, algorithm: "sha256")
 
