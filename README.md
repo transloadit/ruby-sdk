@@ -376,8 +376,10 @@ An absent secret raises `Transloadit::Exception::MissingSecret`. Authenticated
 invalid JSON raises `MultiJson::ParseError`. Authenticated JSON without an
 Assembly status code raises `Transloadit::Exception::InvalidNotification`.
 
-Use `status['assembly_id']` to process deliveries idempotently when the ID is
-present. Handle a missing or null ID before updating any Assembly.
+Use the verified Assembly ID to process deliveries idempotently. Read it with
+`status['assembly_id']` under the default MultiJson settings or
+`status[:assembly_id]` if your application enables symbolized keys. Handle a
+missing or null ID before updating any Assembly.
 
 ### 7. Other Assembly methods
 
