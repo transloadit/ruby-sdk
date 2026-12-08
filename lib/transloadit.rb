@@ -2,6 +2,7 @@ require "multi_json"
 require "date"
 require "json"
 require "openssl"
+require "securerandom"
 require "cgi/escape"
 require "uri"
 
@@ -88,6 +89,35 @@ class Transloadit
     Transloadit::Assembly.new(self, options)
   end
 
+  # Signs server-chosen Assembly instructions for browser uploads. Pass the
+  # returned params string to the uploader unchanged.
+  #
+  # @param [String, nil] template_id the Template ID
+  # @param [Hash, Step, Array, nil] steps the Assembly steps
+  # @param [String, nil] notify_url the notification URL
+  # @param [Hash, nil] fields custom Assembly metadata
+  # @param [String, nil] expires the auth expiry timestamp, defaulting to the client's duration
+  # @param [String, nil] nonce a unique request value, defaulting to a new UUID
+  # @param [String] algorithm the request signature algorithm
+  # @return [Hash] the params JSON string and its prefixed HMAC signature
+  # @raise [Transloadit::Exception::MissingSecret] if the client has no Auth Secret
+  def signed_assembly_params(
+    template_id: nil, steps: nil, notify_url: nil, fields: nil,
+    expires: nil, nonce: SecureRandom.uuid, algorithm: "sha384"
+  )
+    unless secret.is_a?(String) && !secret.empty?
+      raise Transloadit::Exception::MissingSecret, "An Auth Secret is required to sign Assembly params"
+    end
+    unless %w[sha1 sha256 sha384 sha512].include?(algorithm)
+      raise ArgumentError, "Unsupported Assembly signature algorithm"
+    end
+
+    instructions = assembly(template_id: template_id, steps: steps, notify_url: notify_url, fields: fields, nonce: nonce).to_hash
+    instructions[:auth][:expires] = expires unless expires.nil?
+    params = MultiJson.dump(instructions)
+    {params: params, signature: "#{algorithm}:#{OpenSSL::HMAC.hexdigest(algorithm, secret, params)}"}
+  end
+
   #
   # Creates a Transloadit::Template instance ready to interact with its corresponding REST API.
   #
@@ -144,26 +174,39 @@ class Transloadit
   # form fields unchanged: reserializing the JSON changes the signed bytes.
   #
   # @param [Hash] fields the transloadit and signature notification form fields
+  # @param [String, nil] header_signature the Transloadit-Signature header
+  # @param [String, nil] algorithm require a header signed with sha256 or sha384
   # @return [Hash] the verified Assembly status
   # @raise [Transloadit::Exception::MissingSecret] if the client has no Auth Secret
   # @raise [Transloadit::Exception::InvalidSignature] if authentication fails
   # @raise [MultiJson::ParseError] if the authenticated body contains invalid JSON
   #
-  def verify_notification!(fields)
+  def verify_notification!(fields = nil, header_signature: nil, algorithm: nil, **form_fields)
     raise Transloadit::Exception::MissingSecret unless secret.is_a?(String) && !secret.empty?
+
+    # Preserve calls that pass the form fields as keyword arguments.
+    fields = form_fields if fields.nil?
     raise Transloadit::Exception::InvalidSignature unless fields.is_a?(Hash)
 
     payload = fields["transloadit"] || fields[:transloadit]
-    signature = fields["signature"] || fields[:signature]
-    unless payload.is_a?(String) && signature.is_a?(String)
-      raise Transloadit::Exception::InvalidSignature
-    end
+    raise Transloadit::Exception::InvalidSignature unless payload.is_a?(String)
 
-    match = /\A(?:sha1:)?([0-9a-f]{40})\z/.match(signature)
+    if header_signature.nil? && algorithm.nil?
+      signature = fields["signature"] || fields[:signature]
+      match = /\A(?:sha1:)?([0-9a-f]{40})\z/.match(signature.b) if signature.is_a?(String)
+      digest_algorithm = "sha1"
+    else
+      match = /\A(sha256|sha384):([0-9a-f]{64,96})\z/.match(header_signature.b) if header_signature.is_a?(String)
+      digest_algorithm = match[1] if match
+      unless algorithm.nil? || algorithm == digest_algorithm
+        raise Transloadit::Exception::InvalidSignature
+      end
+    end
     raise Transloadit::Exception::InvalidSignature unless match
 
-    expected = OpenSSL::HMAC.hexdigest("SHA1", secret, payload)
-    unless OpenSSL.fixed_length_secure_compare(expected, match[1])
+    received = match[-1]
+    expected = OpenSSL::HMAC.hexdigest(digest_algorithm, secret, payload)
+    unless expected.bytesize == received.bytesize && OpenSSL.fixed_length_secure_compare(expected, received)
       raise Transloadit::Exception::InvalidSignature
     end
 

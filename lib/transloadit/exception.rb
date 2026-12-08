@@ -8,11 +8,10 @@ module Transloadit::Exception
   class RequestFailed < StandardError
   end
 
-  # Exception raised when a notification is verified without a trusted Auth Secret.
-  # This is a configuration error, unlike a notification that fails authentication.
+  # Exception raised when an operation requires a configured Auth Secret.
   class MissingSecret < StandardError
-    def initialize
-      super("An Auth Secret is required to verify notifications")
+    def initialize(message = "An Auth Secret is required to verify notifications")
+      super
     end
   end
 
