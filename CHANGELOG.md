@@ -1,5 +1,9 @@
 ### Unreleased
 
+### 4.2.1 / 2026-12-09
+
+- Republish the 4.2.0 changes: the 4.2.0 gem on RubyGems was built without any files and cannot be required. The gemspec now refuses to build when `git ls-files` returns nothing.
+
 ### 4.2.0 / 2026-12-09
 
 - Add `Transloadit#signed_assembly_params` to sign Assembly instructions on the server for browser uploads with Uppy.
