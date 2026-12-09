@@ -3,7 +3,7 @@
 ### 4.2.0 / 2026-12-09
 
 - Add `Transloadit#signed_assembly_params` to sign Assembly instructions on the server for browser uploads with Uppy.
-- Extend `Transloadit#verify_notification!` to verify Assembly webhooks using the legacy SHA-1 form signature or the SHA-256 or SHA-384 `Transloadit-Signature` header.
+- Add `Transloadit#verify_notification!` to verify Assembly webhooks using the legacy SHA-1 form signature or the SHA-256 or SHA-384 `Transloadit-Signature` header.
 
 ### 4.1.0 / 2026-10-18
 
