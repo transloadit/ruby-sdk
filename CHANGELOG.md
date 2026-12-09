@@ -4,6 +4,7 @@
 
 - Add `Transloadit#signed_assembly_params` to sign Assembly instructions on the server for browser uploads with Uppy.
 - Add `Transloadit#verify_notification!` to verify Assembly webhooks using the legacy SHA-1 form signature or the SHA-256 or SHA-384 `Transloadit-Signature` header.
+  It raises distinct exceptions under `Transloadit::Exception` for a missing Auth Secret (`MissingSecret`), failed authentication (`InvalidSignature`), or authenticated JSON without an Assembly status code (`InvalidNotification`).
 
 ### 4.1.0 / 2026-10-18
 
