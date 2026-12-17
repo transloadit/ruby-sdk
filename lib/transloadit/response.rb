@@ -41,7 +41,7 @@ class Transloadit::Response
   # @return [Hash] the parsed JSON body hash
   #
   def body
-    MultiJson.load @raw_body
+    Transloadit::JsonParser.load(@raw_body)
   end
 
   #

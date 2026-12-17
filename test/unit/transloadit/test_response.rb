@@ -8,6 +8,84 @@ describe Transloadit::Response do
     _(response.class).must_equal Transloadit::Response
   end
 
+  it "must decode booleans and null in a JSON response" do
+    response = Transloadit::Response.new(body: '{"ok":true,"results":[false,null]}', headers: {}, status: 200)
+
+    _(response.body).must_equal({"ok" => true, "results" => [false, nil]})
+  end
+
+  it "must preserve the parser error and original body for invalid JSON" do
+    response = Transloadit::Response.new(body: "invalid JSON", headers: {}, status: 500)
+
+    error = assert_raises(MultiJson::ParseError) { response.body }
+    _(error.data).must_equal "invalid JSON"
+  end
+
+  it "must honor symbolized keys in the adapter defaults" do
+    adapter = MultiJson.adapter
+    original_defaults = adapter.default_load_options
+    original_options = adapter.load_options
+    adapter.defaults(:load, symbolize_keys: true)
+    adapter.load_options = nil
+
+    response = Transloadit::Response.new(body: '{"ok":true}', headers: {}, status: 200)
+    _(response.body).must_equal({ok: true})
+  ensure
+    adapter.defaults(:load, original_defaults)
+    adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
+  end
+
+  if JSON::VERSION.to_i >= 3
+    [[MultiJson, :create_additions], [MultiJson.adapter, :quirks_mode]].each do |config, option|
+      it "must let JSON 3 reject an explicitly configured #{option} option" do
+        original_options = config.load_options
+        config.load_options = {option => true}
+        response = Transloadit::Response.new(body: "{}", headers: {}, status: 200)
+
+        error = assert_raises(ArgumentError) { response.body }
+        _(error.message).must_include option.to_s
+      ensure
+        config.load_options = original_options
+      end
+    end
+
+    it "must reject invalid UTF-8 bytes in a binary JSON body" do
+      body = %({"message":"\xff"}).b
+      response = Transloadit::Response.new(body: body, headers: {}, status: 200)
+
+      error = assert_raises(MultiJson::ParseError) { response.body }
+      _(error.data).must_equal body
+    end
+
+    it "must let global string keys override the adapter's symbolized keys" do
+      adapter = MultiJson.adapter
+      original_adapter_options = adapter.load_options
+      original_global_options = MultiJson.load_options
+      adapter.load_options = {symbolize_keys: true}
+      MultiJson.load_options = {symbolize_names: false}
+
+      response = Transloadit::Response.new(body: '{"ok":true}', headers: {}, status: 200)
+      _(response["ok"]).must_equal true
+    ensure
+      adapter.load_options = original_adapter_options
+      MultiJson.load_options = original_global_options
+    end
+  end
+
+  it "must handle blank bodies like the installed MultiJson version" do
+    [nil, "", " \n"].each do |body|
+      response = Transloadit::Response.new(body: body, headers: {}, status: 204)
+
+      begin
+        MultiJson.load(body)
+      rescue MultiJson::ParseError
+        assert_raises(MultiJson::ParseError) { response.body }
+      else
+        assert_nil response.body
+      end
+    end
+  end
+
   it "must replace body, headers, and status together" do
     response = Transloadit::Response.new(
       body: '{"ok":"ASSEMBLY_EXECUTING"}',

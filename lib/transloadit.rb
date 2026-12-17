@@ -14,6 +14,7 @@ class Transloadit
   autoload :ApiModel, "transloadit/api_model"
   autoload :Assembly, "transloadit/assembly"
   autoload :Exception, "transloadit/exception"
+  autoload :JsonParser, "transloadit/json_parser"
   autoload :Request, "transloadit/request"
   autoload :Response, "transloadit/response"
   autoload :SmartCDN, "transloadit/smart_cdn"
@@ -228,7 +229,7 @@ class Transloadit
       raise Transloadit::Exception::InvalidSignature
     end
 
-    status = MultiJson.load(payload)
+    status = JsonParser.load(payload)
     # The webhook schema allows a missing or null Assembly ID. The status code
     # distinguishes a status from other signed JSON, including instructions.
     if status.is_a?(Hash) && status.values_at("ok", "error", :ok, :error).any? { |code| code.is_a?(String) && !code.empty? }
