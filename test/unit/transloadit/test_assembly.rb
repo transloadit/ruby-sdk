@@ -109,7 +109,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["template_id"]).must_equal "TEMPLATE_ID"
+          _(JSON.parse(values["params"])["template_id"]).must_equal "TEMPLATE_ID"
         end
       end
 
@@ -122,7 +122,7 @@ describe Transloadit::Assembly do
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
           _(values.keys).must_equal ["params"]
-          _(MultiJson.load(values["params"])["fields"]["tag"]).must_equal "ninja-cat"
+          _(JSON.parse(values["params"])["fields"]["tag"]).must_equal "ninja-cat"
         end
       end
 
@@ -133,7 +133,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["steps"]).must_equal({"thumbs" => {"robot" => "/video/thumbs"}})
+          _(JSON.parse(values["params"])["steps"]).must_equal({"thumbs" => {"robot" => "/video/thumbs"}})
         end
       end
 
@@ -142,7 +142,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["steps"]).must_equal({"resize" => {"robot" => "/image/resize"}})
+          _(JSON.parse(values["params"])["steps"]).must_equal({"resize" => {"robot" => "/image/resize"}})
         end
       end
     end

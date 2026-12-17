@@ -1,5 +1,7 @@
 ### Unreleased
 
+- Fix response and notification decoding with JSON 3 on Ruby 3.1. Applications no longer need to pin JSON below 3 for the SDK.
+
 ### 4.2.1 / 2026-12-09
 
 - Republish the 4.2.0 changes: the 4.2.0 gem on RubyGems was built without any files and cannot be required. The gemspec now refuses to build when `git ls-files` returns nothing.

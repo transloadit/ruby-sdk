@@ -8,6 +8,19 @@ describe Transloadit::Response do
     _(response.class).must_equal Transloadit::Response
   end
 
+  it "must decode booleans and null in a JSON response" do
+    response = Transloadit::Response.new(body: '{"ok":true,"results":[false,null]}', headers: {}, status: 200)
+
+    _(response.body).must_equal({"ok" => true, "results" => [false, nil]})
+  end
+
+  it "must preserve the parser error and original body for invalid JSON" do
+    response = Transloadit::Response.new(body: "invalid JSON", headers: {}, status: 500)
+
+    error = assert_raises(MultiJson::ParseError) { response.body }
+    _(error.data).must_equal "invalid JSON"
+  end
+
   it "must replace body, headers, and status together" do
     response = Transloadit::Response.new(
       body: '{"ok":"ASSEMBLY_EXECUTING"}',

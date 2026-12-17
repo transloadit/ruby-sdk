@@ -579,11 +579,6 @@ for the latest [git main](https://rubydoc.info/github/transloadit/ruby-sdk/main/
 Please see [ci.yml](https://github.com/transloadit/ruby-sdk/tree/main/.github/workflows/ci.yml) for a list of supported ruby versions. It may also work on older Rubies, but support for those is not guaranteed. If it doesn't work on one of the officially supported Rubies, please file a
 [bug report](https://github.com/transloadit/ruby-sdk/issues). Compatibility patches for other Rubies are welcome.
 
-On Ruby 3.1, add `gem "json", "< 3.0"` to your application's Gemfile while
-[the older MultiJson/JSON compatibility issue](https://github.com/transloadit/ruby-sdk/issues/89)
-is open. Ruby 3.2 and newer can use JSON 3 with
-[MultiJson 1.21.2 or newer](https://github.com/sferik/multi_json/releases/tag/v1.21.2).
-
 ### Ruby 2.x
 
 If you still need support for Ruby 2.x, 2.0.1 is the last version that supports it.

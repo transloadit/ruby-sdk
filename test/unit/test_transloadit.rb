@@ -111,6 +111,16 @@ describe Transloadit do
       _(status.fetch("assembly_id")).must_equal "assembly-id"
     end
 
+    it "must respect symbolized keys when decoding verified notifications" do
+      original_options = MultiJson.load_options
+      MultiJson.load_options = {symbolize_keys: true}
+
+      status = @client.verify_notification!(transloadit: @payload, signature: @signature)
+      _(status.fetch(:assembly_id)).must_equal "assembly-id"
+    ensure
+      MultiJson.load_options = original_options
+    end
+
     it "must reject a notification signed with a different secret" do
       signature = "e891145dcfd1be6ddb0e28056baf6b18aa3410ce"
 
@@ -120,7 +130,7 @@ describe Transloadit do
     end
 
     it "must reject changed payload bytes even when the parsed status is identical" do
-      compact = MultiJson.dump(MultiJson.load(@payload))
+      compact = MultiJson.dump(JSON.parse(@payload))
 
       assert_raises Transloadit::Exception::InvalidSignature do
         @client.verify_notification!(transloadit: compact, signature: @signature)
