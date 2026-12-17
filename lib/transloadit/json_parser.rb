@@ -3,7 +3,8 @@ require "transloadit"
 # @api private
 module Transloadit::JsonParser
   # Older MultiJson passes options positionally, but JSON 3 requires keywords.
-  LEGACY_JSON_GEM = if JSON::VERSION.to_i >= 3 && Gem::Version.new(MultiJson::VERSION) < Gem::Version.new("1.21.2")
+  version = MultiJson::VERSION.split(".").map(&:to_i)
+  LEGACY_JSON_GEM = if JSON::VERSION.to_i >= 3 && (version <=> [1, 21, 2]).negative?
     MultiJson.current_adapter(adapter: :json_gem)
   end
 
@@ -15,11 +16,21 @@ module Transloadit::JsonParser
     # MultiJson versions differ on whether a blank body is nil or a parse error.
     return MultiJson.load(source) if bytes.nil? || bytes.match?(/\A\s*\z/)
 
-    # Keep application settings without forwarding the adapter's obsolete defaults.
-    options = LEGACY_JSON_GEM.load_options({}).merge(MultiJson.load_options({}))
-    options[:symbolize_names] = true if options.delete(:symbolize_keys)
-    JSON.parse(bytes.force_encoding(Encoding::UTF_8), **options.except(:create_additions, :quirks_mode))
+    bytes.force_encoding(Encoding::UTF_8)
+    raise JSON::ParserError, "Invalid UTF-8 byte sequence in JSON input" unless bytes.valid_encoding?
+
+    options = load_options(LEGACY_JSON_GEM).merge(load_options(MultiJson))
+    JSON.parse(bytes, **options.except(:create_additions, :quirks_mode))
   rescue JSON::ParserError => error
     raise MultiJson::ParseError.build(error, payload)
   end
+
+  # Normalize the old spelling before merging so global options win over adapter defaults.
+  def self.load_options(config)
+    options = config.load_options({})
+    return options unless options.key?(:symbolize_keys)
+
+    {symbolize_names: options[:symbolize_keys]}.merge(options.except(:symbolize_keys))
+  end
+  private_class_method :load_options
 end

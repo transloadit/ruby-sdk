@@ -21,6 +21,30 @@ describe Transloadit::Response do
     _(error.data).must_equal "invalid JSON"
   end
 
+  if JSON::VERSION.to_i >= 3
+    it "must reject invalid UTF-8 bytes in a binary JSON body" do
+      body = %({"message":"\xff"}).b
+      response = Transloadit::Response.new(body: body, headers: {}, status: 200)
+
+      error = assert_raises(MultiJson::ParseError) { response.body }
+      _(error.data).must_equal body
+    end
+
+    it "must let global string keys override the adapter's symbolized keys" do
+      adapter = MultiJson.adapter
+      original_adapter_options = adapter.load_options
+      original_global_options = MultiJson.load_options
+      adapter.load_options = {symbolize_keys: true}
+      MultiJson.load_options = {symbolize_names: false}
+
+      response = Transloadit::Response.new(body: '{"ok":true}', headers: {}, status: 200)
+      _(response["ok"]).must_equal true
+    ensure
+      adapter.load_options = original_adapter_options
+      MultiJson.load_options = original_global_options
+    end
+  end
+
   it "must handle blank bodies like the installed MultiJson version" do
     [nil, "", " \n"].each do |body|
       response = Transloadit::Response.new(body: body, headers: {}, status: 204)
