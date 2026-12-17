@@ -21,6 +21,20 @@ describe Transloadit::Response do
     _(error.data).must_equal "invalid JSON"
   end
 
+  it "must handle blank bodies like the installed MultiJson version" do
+    [nil, "", " \n"].each do |body|
+      response = Transloadit::Response.new(body: body, headers: {}, status: 204)
+
+      begin
+        MultiJson.load(body)
+      rescue MultiJson::ParseError
+        assert_raises(MultiJson::ParseError) { response.body }
+      else
+        assert_nil response.body
+      end
+    end
+  end
+
   it "must replace body, headers, and status together" do
     response = Transloadit::Response.new(
       body: '{"ok":"ASSEMBLY_EXECUTING"}',

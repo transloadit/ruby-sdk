@@ -9,12 +9,16 @@ module Transloadit::JsonParser
 
   def self.load(payload)
     return MultiJson.load(payload) unless LEGACY_JSON_GEM && MultiJson.adapter == LEGACY_JSON_GEM
-    return nil if payload.nil? || payload.b.match?(/\A\s*\z/)
+
+    source = payload.respond_to?(:read) ? payload.read : payload
+    bytes = source&.b
+    # MultiJson versions differ on whether a blank body is nil or a parse error.
+    return MultiJson.load(source) if bytes.nil? || bytes.match?(/\A\s*\z/)
 
     # Keep application settings without forwarding the adapter's obsolete defaults.
     options = LEGACY_JSON_GEM.load_options({}).merge(MultiJson.load_options({}))
     options[:symbolize_names] = true if options.delete(:symbolize_keys)
-    JSON.parse(payload, **options.except(:create_additions, :quirks_mode))
+    JSON.parse(bytes.force_encoding(Encoding::UTF_8), **options.except(:create_additions, :quirks_mode))
   rescue JSON::ParserError => error
     raise MultiJson::ParseError.build(error, payload)
   end

@@ -111,6 +111,13 @@ describe Transloadit do
       _(status.fetch("assembly_id")).must_equal "assembly-id"
     end
 
+    it "must read signed UTF-8 bytes even when the form declares another encoding" do
+      payload = @payload.dup.force_encoding(Encoding::ISO_8859_1).freeze
+      status = @client.verify_notification!(transloadit: payload, signature: @signature)
+
+      _(status.fetch("label")).must_equal "café"
+    end
+
     it "must respect symbolized keys when decoding verified notifications" do
       original_options = MultiJson.load_options
       MultiJson.load_options = {symbolize_keys: true}
