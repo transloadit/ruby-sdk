@@ -31,7 +31,7 @@ module Transloadit::JsonParser
     # MultiJson returns its shared defaults when no options were set. Let JSON 3
     # reject obsolete options if the application explicitly supplied them.
     if config == LEGACY_JSON_GEM && options.equal?(config.default_load_options)
-      return options.except(:create_additions, :quirks_mode)
+      options = options.except(:create_additions, :quirks_mode)
     end
     return options unless options.key?(:symbolize_keys)
 

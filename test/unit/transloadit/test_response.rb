@@ -21,6 +21,20 @@ describe Transloadit::Response do
     _(error.data).must_equal "invalid JSON"
   end
 
+  it "must honor symbolized keys in the adapter defaults" do
+    adapter = MultiJson.adapter
+    original_defaults = adapter.default_load_options
+    original_options = adapter.load_options
+    adapter.defaults(:load, symbolize_keys: true)
+    adapter.load_options = nil
+
+    response = Transloadit::Response.new(body: '{"ok":true}', headers: {}, status: 200)
+    _(response.body).must_equal({ok: true})
+  ensure
+    adapter.defaults(:load, original_defaults)
+    adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
+  end
+
   if JSON::VERSION.to_i >= 3
     [[MultiJson, :create_additions], [MultiJson.adapter, :quirks_mode]].each do |config, option|
       it "must let JSON 3 reject an explicitly configured #{option} option" do
