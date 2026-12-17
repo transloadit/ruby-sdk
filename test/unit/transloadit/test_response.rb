@@ -22,6 +22,19 @@ describe Transloadit::Response do
   end
 
   if JSON::VERSION.to_i >= 3
+    [[MultiJson, :create_additions], [MultiJson.adapter, :quirks_mode]].each do |config, option|
+      it "must let JSON 3 reject an explicitly configured #{option} option" do
+        original_options = config.load_options
+        config.load_options = {option => true}
+        response = Transloadit::Response.new(body: "{}", headers: {}, status: 200)
+
+        error = assert_raises(ArgumentError) { response.body }
+        _(error.message).must_include option.to_s
+      ensure
+        config.load_options = original_options
+      end
+    end
+
     it "must reject invalid UTF-8 bytes in a binary JSON body" do
       body = %({"message":"\xff"}).b
       response = Transloadit::Response.new(body: body, headers: {}, status: 200)

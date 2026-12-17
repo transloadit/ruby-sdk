@@ -20,7 +20,7 @@ module Transloadit::JsonParser
     raise JSON::ParserError, "Invalid UTF-8 byte sequence in JSON input" unless bytes.valid_encoding?
 
     options = load_options(LEGACY_JSON_GEM).merge(load_options(MultiJson))
-    JSON.parse(bytes, **options.except(:create_additions, :quirks_mode))
+    JSON.parse(bytes, **options)
   rescue JSON::ParserError => error
     raise MultiJson::ParseError.build(error, payload)
   end
@@ -28,6 +28,11 @@ module Transloadit::JsonParser
   # Normalize the old spelling before merging so global options win over adapter defaults.
   def self.load_options(config)
     options = config.load_options({})
+    # MultiJson returns its shared defaults when no options were set. Let JSON 3
+    # reject obsolete options if the application explicitly supplied them.
+    if config == LEGACY_JSON_GEM && options.equal?(config.default_load_options)
+      return options.except(:create_additions, :quirks_mode)
+    end
     return options unless options.key?(:symbolize_keys)
 
     {symbolize_names: options[:symbolize_keys]}.merge(options.except(:symbolize_keys))
