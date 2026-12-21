@@ -1,6 +1,6 @@
 ### Unreleased
 
-- Add `timeout:`, `interval:`, and `max_interval:` options with monotonic deadlines, bounded backoff (1s initial, 1.5x normal growth, 2x after throttling, 8s cap), per-request timeout bounding, prompt return for already-finished Assemblies, and `Transloadit::Exception::ReloadTimeout` to `Transloadit::Response::Assembly#reload_until_finished!`.
+- Add `timeout:`, `interval:`, and `max_interval:` options with monotonic deadlines, bounded backoff (1s initial, 1.5x normal growth, 2x after throttling, 8s cap), per-request timeout bounding, prompt return for already-finished Assemblies, and `Transloadit::Exception::ReloadTimeout` to `Transloadit::Response::Assembly#reload_until_finished!`. Because the default 600-try cap now uses bounded backoff up to 8 seconds, an unfinished Assembly without throttling waits up to ~79.5 minutes instead of ~10 minutes unless bounded with `timeout:`; pass `max_interval: 1` to preserve the previous fixed 1-second polling cadence.
 - Validate and freeze retained HTTPS `assembly_ssl_url` values across response replacements, `reload!`, and `cancel!`.
 
 ### 4.2.2 / 2026-12-17

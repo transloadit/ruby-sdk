@@ -396,7 +396,10 @@ describe Transloadit::Response do
         "https://@api2.jane.transloadit.com/assemblies/abc",
         "https://user:pass@api2.jane.transloadit.com/assemblies/abc",
         "https://",
-        "https://api2.jane.transloadit.com//assemblies/abc"
+        "https://api2.jane.transloadit.com//assemblies/abc",
+        "https://api2.jane.transloadit.com:8443/assemblies/abc",
+        "https://api2.jane.transloadit.com/assemblies/abc?revision=2",
+        "https://api2.jane.transloadit.com/assemblies/abc#frag"
       ].each do |bad_url|
         response = Transloadit::Response.new(
           body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: bad_url),
@@ -611,9 +614,12 @@ describe Transloadit::Response do
           delays << delay
           now += delay
         }) do
-          assert_raises(Transloadit::Exception::ReloadTimeout) do
+          error = assert_raises(Transloadit::Exception::ReloadTimeout) do
             @response.reload_until_finished!(timeout: 10.0, interval: 1.0)
           end
+
+          _(error.message).must_include "cannot wait 30 seconds"
+          _(error.message).must_include "remaining 9.0 seconds"
         end
       end
 
@@ -774,6 +780,58 @@ describe Transloadit::Response do
           @response.reload_until_finished!(invalid_options)
         end
       end
+    end
+
+    it "must propagate InvalidResponse instead of ArgumentError when reloading or canceling a malformed response" do
+      malformed = Transloadit::Response.new(body: "<html>502 Bad Gateway</html>", headers: {}, status: 502)
+        .extend!(Transloadit::Response::Assembly)
+
+      reload_error = assert_raises(Transloadit::Exception::InvalidResponse) { malformed.reload! }
+      _(reload_error.status).must_equal 502
+      _(reload_error.raw_body).must_equal "<html>502 Bad Gateway</html>"
+
+      cancel_error = assert_raises(Transloadit::Exception::InvalidResponse) { malformed.cancel! }
+      _(cancel_error.status).must_equal 502
+
+      # Replacing a malformed response with a valid one still succeeds.
+      malformed.replace(Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_COMPLETED", assembly_ssl_url: request_uri),
+        headers: {}, status: 200
+      ))
+      _(malformed.assembly_ssl_url).must_equal request_uri
+      _(malformed.completed?).must_equal true
+    end
+
+    it "must detect status rate limits, retryIn, and completion when MultiJson symbolizes keys" do
+      WebMock.reset!
+      adapter = MultiJson.adapter
+      original_defaults = adapter.default_load_options
+      original_options = adapter.load_options
+      adapter.defaults(:load, symbolize_keys: true)
+      adapter.load_options = nil
+
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+
+      WebMock.stub_request(:get, request_uri).to_return(
+        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":6}}'},
+        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      )
+      delays = []
+
+      with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
+        _(response.reload_until_finished!(tries: 3)).must_be_same_as response
+      end
+
+      _(delays).must_equal [1.0, 6]
+      _(response.completed?).must_equal true
+      _(response.finished?).must_equal true
+    ensure
+      adapter.defaults(:load, original_defaults)
+      adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
+      WebMock.reset!
     end
   end
 

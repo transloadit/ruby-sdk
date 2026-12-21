@@ -178,10 +178,14 @@ response.reload_until_finished! timeout: 60, interval: 1, max_interval: 8
 `reload_until_finished!` returns immediately if the Assembly is already finished.
 Otherwise it polls using bounded backoff (defaulting to a 1-second initial `interval:`,
 1.5x growth on normal polls, 2x growth after throttling, and an 8-second `max_interval:`
-cap). When `timeout:` is set, monotonic time bounds both sleeps and per-request HTTP
-timeouts to the remaining budget (per-phase transport timeouts on Net::HTTP do not impose
-a single hard wall-clock cap on a multi-phase request), and `tries:` is unbounded unless
-also specified.
+cap; pass `max_interval: 1` to keep the legacy 1-second cadence). When `timeout:` is set,
+monotonic time bounds both sleeps and per-request HTTP timeouts to the remaining budget
+(per-phase transport timeouts on Net::HTTP do not impose a single hard wall-clock cap on
+a multi-phase request), and `tries:` is unbounded unless also specified. If the next
+scheduled poll delay or server `info.retryIn` meets or exceeds the remaining `timeout:`
+budget (including `timeout:` less than or equal to `interval:` on an unfinished Assembly),
+`reload_until_finished!` raises `Transloadit::Exception::ReloadTimeout` immediately rather
+than sleeping past the deadline.
 
 Assembly status rate limits are temporary polling errors. `reload_until_finished!`
 keeps polling the retained validated HTTPS status URL and waits at least the server's

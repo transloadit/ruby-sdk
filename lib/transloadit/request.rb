@@ -265,10 +265,11 @@ class Transloadit::Request
   def _apply_request_timeout(request)
     return if timeout.nil?
 
-    request.options.timeout = _cap_timeout(request.options.timeout, timeout)
-    request.options.open_timeout = _cap_timeout(request.options.open_timeout, timeout)
-    request.options.read_timeout = _cap_timeout(request.options.read_timeout, timeout)
-    request.options.write_timeout = _cap_timeout(request.options.write_timeout, timeout)
+    fallback = request.options.timeout
+    request.options.timeout = _cap_timeout(fallback, timeout)
+    request.options.open_timeout = _cap_timeout(request.options.open_timeout || fallback, timeout)
+    request.options.read_timeout = _cap_timeout(request.options.read_timeout || fallback, timeout)
+    request.options.write_timeout = _cap_timeout(request.options.write_timeout || fallback, timeout)
   end
 
   def _cap_timeout(existing, limit)

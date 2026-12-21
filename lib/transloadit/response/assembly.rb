@@ -24,27 +24,27 @@ module Transloadit::Response::Assembly
   end
 
   def aborted?
-    self["ok"] == "REQUEST_ABORTED"
+    _field("ok") == "REQUEST_ABORTED"
   end
 
   def canceled?
-    self["ok"] == "ASSEMBLY_CANCELED"
+    _field("ok") == "ASSEMBLY_CANCELED"
   end
 
   def completed?
-    self["ok"] == "ASSEMBLY_COMPLETED"
+    _field("ok") == "ASSEMBLY_COMPLETED"
   end
 
   def error?
-    self["error"] != nil
+    !_field("error").nil?
   end
 
   def executing?
-    self["ok"] == "ASSEMBLY_EXECUTING"
+    _field("ok") == "ASSEMBLY_EXECUTING"
   end
 
   def replaying?
-    self["ok"] == "ASSEMBLY_REPLAYING"
+    _field("ok") == "ASSEMBLY_REPLAYING"
   end
 
   def finished?
@@ -52,30 +52,36 @@ module Transloadit::Response::Assembly
   end
 
   def uploading?
-    self["ok"] == "ASSEMBLY_UPLOADING"
+    _field("ok") == "ASSEMBLY_UPLOADING"
   end
 
   def rate_limit?
-    self["error"] == "RATE_LIMIT_REACHED"
+    _field("error") == "RATE_LIMIT_REACHED"
   end
 
   def status_rate_limit?
-    self["error"] == "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"
+    _field("error") == "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"
   end
 
   # Seconds to wait before retrying: the API's info.retryIn, else a numeric
   # Retry-After header, else 0.
   def wait_time
-    info = self["info"]
-    retry_in = info["retryIn"] if info.is_a?(Hash)
-    return retry_in if _finite_real?(retry_in) && retry_in >= 0
+    info = _field("info")
+    if info.is_a?(Hash)
+      retry_in = info.key?("retryIn") ? info["retryIn"] : info[:retryIn]
+      return retry_in if _finite_real?(retry_in) && retry_in >= 0
+    end
 
     retry_after = headers[:retry_after].to_s.strip
     retry_after.match?(/\A\d+\z/) ? retry_after.to_i : 0
   end
 
   def replace(other)
-    _remember_status_url
+    begin
+      _remember_status_url
+    rescue Transloadit::Exception::InvalidResponse
+      # Ignore malformed previous body so replacement can still succeed.
+    end
     super
   end
 
@@ -119,8 +125,14 @@ module Transloadit::Response::Assembly
 
       if deadline
         remaining = _remaining_time(deadline)
-        if remaining <= 0 || delay >= remaining
+        if remaining <= 0
           raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout)
+        elsif delay >= remaining
+          raise Transloadit::Exception::ReloadTimeout.new(
+            "reload_until_finished! cannot wait #{delay} seconds for the next poll within the remaining #{remaining.round(3)} seconds of the #{timeout}-second timeout. This is not a rate limit and you may continue to poll for updates.",
+            response: self,
+            timeout: timeout
+          )
         end
       end
 
@@ -150,16 +162,19 @@ module Transloadit::Response::Assembly
 
   private
 
-  def _remember_status_url
-    return @assembly_ssl_url if @assembly_ssl_url
-
+  def _field(name)
     parsed = body
     return nil unless parsed.is_a?(Hash)
 
-    url = parsed.key?("assembly_ssl_url") ? parsed["assembly_ssl_url"] : parsed[:assembly_ssl_url]
+    key = name.to_s
+    parsed.key?(key) ? parsed[key] : parsed[key.to_sym]
+  end
+
+  def _remember_status_url
+    return @assembly_ssl_url if @assembly_ssl_url
+
+    url = _field("assembly_ssl_url")
     @assembly_ssl_url = url.dup.freeze if _valid_status_url?(url)
-  rescue Transloadit::Exception::InvalidResponse
-    nil
   end
 
   def _validated_status_url
@@ -176,7 +191,14 @@ module Transloadit::Response::Assembly
 
     uri = URI.parse(url)
     _, userinfo, host = URI.split(url)
-    uri.is_a?(URI::HTTPS) && !host.to_s.empty? && userinfo.nil? && !uri.path.start_with?("//")
+    uri.is_a?(URI::HTTPS) &&
+      !host.to_s.empty? &&
+      userinfo.nil? &&
+      uri.port == URI::HTTPS::DEFAULT_PORT &&
+      uri.query.nil? &&
+      uri.fragment.nil? &&
+      !uri.path.empty? &&
+      !uri.path.start_with?("//")
   rescue URI::Error
     false
   end
