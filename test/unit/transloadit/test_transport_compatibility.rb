@@ -278,6 +278,29 @@ describe "Faraday transport compatibility" do
     _(captured[:write_timeout]).must_equal 1.0
   end
 
+  it "does not raise unset adapter default timeouts when request timeout exceeds 60 seconds" do
+    endpoint = "https://api2.example.test/assemblies/assembly-id"
+    captured = nil
+    request = Transloadit::Request.new(endpoint, timeout: 599.0)
+    test_connection = Faraday.new(url: "https://api2.example.test") do |connection|
+      connection.adapter :test do |stub|
+        stub.get("/assemblies/assembly-id") do |env|
+          captured = env.request.to_h
+          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
+        end
+      end
+    end
+
+    with_singleton_method(request, :connection_for, proc { |_base_url| test_connection }) do
+      request.get
+    end
+
+    assert_nil captured[:timeout]
+    assert_nil captured[:open_timeout]
+    assert_nil captured[:read_timeout]
+    assert_nil captured[:write_timeout]
+  end
+
   it "rejects invalid per-request timeout values" do
     [0, -1, Float::INFINITY, Float::NAN, "5", Complex(1, 1)].each do |invalid_timeout|
       assert_raises(ArgumentError, "Expected ArgumentError for #{invalid_timeout.inspect}") do

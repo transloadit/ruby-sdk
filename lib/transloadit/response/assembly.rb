@@ -67,10 +67,8 @@ module Transloadit::Response::Assembly
   # Retry-After header, else 0.
   def wait_time
     info = _field("info")
-    if info.is_a?(Hash)
-      retry_in = info.key?("retryIn") ? info["retryIn"] : info[:retryIn]
-      return retry_in if _finite_real?(retry_in) && retry_in >= 0
-    end
+    retry_in = _lookup_key(info, "retryIn")
+    return retry_in if _finite_real?(retry_in) && retry_in >= 0
 
     retry_after = headers[:retry_after].to_s.strip
     retry_after.match?(/\A\d+\z/) ? retry_after.to_i : 0
@@ -162,12 +160,37 @@ module Transloadit::Response::Assembly
 
   private
 
-  def _field(name)
+  def _assembly_body
     parsed = body
-    return nil unless parsed.is_a?(Hash)
+    return parsed if _mapping?(parsed)
+
+    raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
+  end
+
+  def _field(name)
+    _lookup_key(_assembly_body, name)
+  end
+
+  def _mapping?(object)
+    return true if object.is_a?(Hash)
+
+    object.respond_to?(:[]) &&
+      !object.is_a?(Array) &&
+      !object.is_a?(String) &&
+      !object.is_a?(Numeric) &&
+      !object.is_a?(Symbol)
+  end
+
+  def _lookup_key(object, name)
+    return nil unless _mapping?(object)
 
     key = name.to_s
-    parsed.key?(key) ? parsed[key] : parsed[key.to_sym]
+    if object.is_a?(Hash)
+      object.key?(key) ? object[key] : object[key.to_sym]
+    else
+      value = object[key]
+      value.nil? ? object[key.to_sym] : value
+    end
   end
 
   def _remember_status_url
@@ -197,8 +220,7 @@ module Transloadit::Response::Assembly
       uri.port == URI::HTTPS::DEFAULT_PORT &&
       uri.query.nil? &&
       uri.fragment.nil? &&
-      !uri.path.empty? &&
-      !uri.path.start_with?("//")
+      uri.path.match?(%r{\A/assemblies/(?!\.{1,2}\z)[^/%]+\z})
   rescue URI::Error
     false
   end

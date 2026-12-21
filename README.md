@@ -106,7 +106,7 @@ assembly = transloadit.assembly(
 
 response = assembly.create! open('/PATH/TO/FILE.jpg')
 
-# reloads the response once per second until all processing is finished
+# polls the response with bounded backoff until all processing is finished
 response.reload_until_finished!
 
 if response.error?

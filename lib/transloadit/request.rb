@@ -20,6 +20,9 @@ class Transloadit::Request
   # The HMAC algorithm used for calculation request signatures.
   HMAC_ALGORITHM = OpenSSL::Digest.new("sha384")
 
+  # Default Net::HTTP open/read/write timeout when Faraday options are unset.
+  DEFAULT_TRANSPORT_TIMEOUT = 60
+
   # @return [String] the API endpoint for the request
   attr_reader :url
 
@@ -273,6 +276,10 @@ class Transloadit::Request
   end
 
   def _cap_timeout(existing, limit)
-    existing ? [existing, limit].min : limit
+    if existing
+      [existing, limit].min
+    elsif limit < DEFAULT_TRANSPORT_TIMEOUT
+      limit
+    end
   end
 end
