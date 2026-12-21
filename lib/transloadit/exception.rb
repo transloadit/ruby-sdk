@@ -49,6 +49,17 @@ module Transloadit::Exception
     end
   end
 
+  # The polling budget expired or cannot accommodate the next wait.
+  class ReloadTimeout < StandardError
+    attr_reader :response, :timeout
+
+    def initialize(response, timeout)
+      @response = response
+      @timeout = timeout
+      super("reload_until_finished! cannot continue within the #{timeout}-second timeout")
+    end
+  end
+
   # Exception raised when an API response does not contain valid JSON.
   # It remains a MultiJson::ParseError so existing rescue clauses keep working;
   # +data+ and +raw_body+ both return the original body.

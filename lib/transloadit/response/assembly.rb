@@ -1,5 +1,6 @@
 require "transloadit"
 require "securerandom"
+require "timeout"
 
 module Transloadit::Response::Assembly
   # @return [Transloadit, nil] the client used to authenticate Assembly actions
@@ -84,18 +85,124 @@ module Transloadit::Response::Assembly
   DEFAULT_RELOAD_TRIES = 600
 
   def reload_until_finished!(options = {})
-    tries = options[:tries] || DEFAULT_RELOAD_TRIES
+    tries, timeout, interval, max_interval = _poll_options(options)
+    budget = _poll_budget(timeout) if timeout
+    return self if finished?
 
-    tries.times do
-      sleep(status_rate_limit? ? [1, wait_time].max : 1)
-      reload!
+    loop do
+      raise Transloadit::Exception::ReloadLimitReached if tries == 0
+
+      delay = status_rate_limit? ? [interval, wait_time].max : interval
+      budget&.call(delay)
+      sleep(delay)
+      budget ? _reload_with_budget!(budget) : reload!
       return self if finished?
-    end
 
-    raise Transloadit::Exception::ReloadLimitReached
+      budget&.call
+      tries -= 1 if tries
+      interval = [interval * (status_rate_limit? ? 2 : 1.5), max_interval].min
+    end
   end
 
   private
+
+  def _poll_options(options)
+    raise ArgumentError, "options must be a Hash" unless options.is_a?(Hash)
+
+    timeout = _poll_seconds(options, :timeout)
+    interval = _poll_seconds(options, :interval)
+    max_interval = _poll_seconds(options, :max_interval)
+    timing = timeout || interval || max_interval
+    # Only legacy polling inherits the hash default for missing :tries.
+    tries = timing ? options.fetch(:tries, nil) : (options[:tries] || DEFAULT_RELOAD_TRIES)
+    if !tries.nil? && !(tries.is_a?(Integer) && tries >= 0)
+      raise ArgumentError, "tries must be a non-negative integer"
+    end
+    return [tries, nil, 1, 1] unless timing
+
+    tries = DEFAULT_RELOAD_TRIES if tries.nil? && timeout.nil?
+    interval ||= [1, max_interval].compact.min
+    max_interval ||= [8, interval].max
+    raise ArgumentError, "max_interval must be at least interval" if max_interval < interval
+
+    [tries, timeout, interval, max_interval]
+  end
+
+  def _poll_seconds(options, key)
+    seconds = options.fetch(key, nil)
+    return if seconds.nil?
+
+    unless seconds.is_a?(Numeric) && seconds.real? && seconds.finite?
+      raise ArgumentError, "#{key} must be a finite number"
+    end
+    if key == :timeout
+      raise ArgumentError, "timeout must be non-negative" if seconds.negative?
+    elsif !seconds.positive?
+      raise ArgumentError, "#{key} must be positive"
+    end
+
+    seconds
+  end
+
+  def _poll_budget(timeout)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    lambda do |delay = 0|
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+      remaining = timeout - elapsed
+      raise Transloadit::Exception::ReloadTimeout.new(self, timeout) if remaining <= delay
+
+      remaining
+    end
+  end
+
+  def _reload_with_budget!(budget)
+    budget.call
+    replace PollRequest.new(_validated_status_url, &budget).get
+  rescue Transloadit::Exception::RequestFailed => error
+    # Faraday may wrap an open timeout in ConnectionFailed.
+    cause = error.cause
+    original = cause&.cause
+    if cause.is_a?(Faraday::TimeoutError) || original.is_a?(Timeout::Error) || original.is_a?(Errno::ETIMEDOUT)
+      budget.call
+    end
+    raise
+  end
+
+  class PollRequest < Transloadit::Request
+    def initialize(url, &budget)
+      super(url)
+      @budget = budget
+    end
+
+    protected
+
+    def connection_for(base_url)
+      super.tap { |connection| connection.use Deadline, budget: @budget }
+    end
+
+    # Faraday builds the adapter lazily. Measure again immediately before dispatch.
+    class Deadline < Faraday::Middleware
+      def on_request(env)
+        remaining = options.fetch(:budget).call
+        request = env.request
+        %i[open_timeout read_timeout write_timeout].each do |phase|
+          current = request[phase] || request.timeout || net_http_default(phase)
+          request[phase] = [current, remaining].compact.min
+        end
+        request.timeout = [request.timeout, remaining].compact.min
+      end
+
+      private
+
+      def net_http_default(phase)
+        return unless defined?(Faraday::Adapter::NetHttp) && app.is_a?(Faraday::Adapter::NetHttp)
+
+        defaults = Net::HTTP.default_configuration if Net::HTTP.respond_to?(:default_configuration)
+        (defaults || {}).fetch(phase, 60)
+      end
+    end
+  end
+  private_constant :PollRequest
 
   def _validated_status_url
     url = assembly_ssl_url

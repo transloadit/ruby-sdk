@@ -165,10 +165,36 @@ API at the time the <dfn>Assembly</dfn> was created. You have to explicitly ask 
 # reloads the response's contents from the REST API
 response.reload!
 
-# reloads once per second until all processing is finished, up to number of
-# times specified in :tries option, otherwise will raise ReloadLimitReached
-response.reload_until_finished! tries: 300 # default is 600
+# wait one second between polls, up to 300 attempts
+response.reload_until_finished!(tries: 300)
+
+# alternatively, use a 90-second polling budget with backoff
+response.reload_until_finished!(timeout: 90, interval: 0.5, max_interval: 4)
 ```
+
+`reload_until_finished!` returns the same response immediately if the Assembly
+has finished, including when it ended in an error. By default, or with only
+`tries`, it waits one second before each poll.
+
+Check any wrappers that forward options. Earlier versions ignored `timeout`,
+`interval`, and `max_interval`. Non-`nil` values now enable backoff. The first wait
+is `interval` seconds (default 1). Each subsequent wait grows by 1.5×, or 2×
+after a status rate limit, up to `max_interval` (default 8 seconds). A longer
+server delay always takes precedence. Use `max_interval: 1` with a timeout to
+keep one-second polling. Both intervals must be positive. If you set both,
+`max_interval` must be at least `interval`. If you set just one, the other
+default adjusts as needed to keep the first wait within the maximum.
+
+Without `timeout`, `tries` defaults to 600. With `timeout`, only an explicit
+`tries` limits attempts. The first limit reached wins. Exhausting attempts raises
+`Transloadit::Exception::ReloadLimitReached`. If time runs out or the next wait
+would use all remaining time, `Transloadit::Exception::ReloadTimeout` exposes
+the latest `response` and the configured `timeout` in seconds.
+
+The monotonic budget includes parsing, waits, and requests. At dispatch, each
+polling GET caps the open, read, and write timeouts at the remaining budget.
+Net::HTTP applies these limits separately, so a request in progress can finish
+after the deadline. A terminal result still counts and no further poll starts.
 
 Assembly status rate limits are temporary polling errors. `reload_until_finished!`
 keeps polling the original status URL and waits at least the server’s `info.retryIn`
