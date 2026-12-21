@@ -123,6 +123,7 @@ class Transloadit::Request
       end
       raise ArgumentError, "API URL must be a String or URI" unless raw.is_a?(String)
       raise ArgumentError, "API URL must not be blank" if raw.empty?
+      raise ArgumentError, "Invalid API URL" unless raw.ascii_only?
       raise ArgumentError, "Absolute API URLs must use HTTPS" if raw.start_with?("//")
 
       # URI.parse discards empty userinfo (e.g. "https://@host/path"), so check URI.split first.

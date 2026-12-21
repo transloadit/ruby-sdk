@@ -189,6 +189,8 @@ describe Transloadit::Request do
         "https://:@api2.transloadit.com/assemblies/123",
         "https://api2.transloadit.com//assemblies/123",
         "https://api2.transloadit.com\\@evil.example/assemblies",
+        "https://api2.transloadit.com/assemblies".encode("UTF-16LE"),
+        "//evil.example/assemblies".encode("UTF-16LE"),
         "mailto:hello",
         "not a valid url ://"
       ].each do |endpoint|
