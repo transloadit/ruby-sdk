@@ -323,7 +323,7 @@ describe Transloadit::Assembly do
 
       assert_requested(:delete, endpoint) do |request|
         fields = URI.decode_www_form(request.body).to_h
-        params = MultiJson.load(fields.fetch("params"))
+        params = JSON.parse(fields.fetch("params"))
         _(params.dig("auth", "key")).must_equal "workspace-key"
         _(params.dig("auth", "expires")).wont_be_nil
         _(params.dig("auth", "nonce")).must_match(/\A[0-9a-f-]{36}\z/)
@@ -363,7 +363,7 @@ describe Transloadit::Assembly do
       nonces = []
       stub_request(:delete, endpoint).to_return do |request|
         fields = URI.decode_www_form(request.body).to_h
-        nonces << MultiJson.load(fields.fetch("params")).dig("auth", "nonce")
+        nonces << JSON.parse(fields.fetch("params")).dig("auth", "nonce")
         {body: MultiJson.dump(ok: "ASSEMBLY_CANCELED", assembly_ssl_url: endpoint)}
       end
 
