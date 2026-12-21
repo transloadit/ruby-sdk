@@ -108,9 +108,9 @@ module Transloadit::Response::Assembly
   # @raise [Transloadit::Exception::ReloadTimeout] when :timeout is exceeded
   def reload_until_finished!(options = {})
     tries, timeout, interval, max_interval = _parse_reload_options(options)
+    deadline = timeout ? _monotonic_time + timeout : nil
     return self if finished?
 
-    deadline = timeout ? _monotonic_time + timeout : nil
     current_interval = interval
     attempts = 0
 
@@ -189,7 +189,13 @@ module Transloadit::Response::Assembly
       object.key?(key) ? object[key] : object[key.to_sym]
     else
       value = object[key]
-      value.nil? ? object[key.to_sym] : value
+      return value unless value.nil?
+
+      begin
+        object[key.to_sym]
+      rescue TypeError, NoMethodError
+        nil
+      end
     end
   end
 

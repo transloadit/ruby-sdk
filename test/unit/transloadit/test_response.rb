@@ -908,6 +908,72 @@ describe Transloadit::Response do
       adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
       WebMock.reset!
     end
+
+    it "must support string-only custom MultiJson mappings without raising TypeError on missing fields" do
+      WebMock.reset!
+      string_only_mapping = Class.new do
+        def initialize
+          @table = {}
+        end
+
+        def [](key)
+          raise TypeError, "expected String key" unless key.is_a?(String)
+
+          @table[key]
+        end
+
+        def []=(key, value)
+          @table[key] = value
+        end
+      end
+      adapter = MultiJson.adapter
+      original_defaults = adapter.default_load_options
+      original_options = adapter.load_options
+      adapter.defaults(:load, object_class: string_only_mapping)
+      adapter.load_options = nil
+
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+
+      _(response.rate_limit?).must_equal false
+      _(response.status_rate_limit?).must_equal false
+      _(response.error?).must_equal false
+      _(response.finished?).must_equal false
+      _(response.assembly_ssl_url).must_equal request_uri
+    ensure
+      adapter.defaults(:load, original_defaults)
+      adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
+      WebMock.reset!
+    end
+
+    it "must start the monotonic deadline before initial lazy JSON parsing in finished?" do
+      WebMock.reset!
+      now = 10.0
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+      original_load = Transloadit::JsonParser.method(:load)
+
+      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
+        with_singleton_method(Transloadit::JsonParser, :load, proc { |raw|
+          now += 0.06 # simulate 60ms lazy parse consuming the entire 10ms timeout
+          original_load.call(raw)
+        }) do
+          with_singleton_method(response, :sleep, proc { |_delay| raise "should not sleep after parse exhausted deadline" }) do
+            assert_raises(Transloadit::Exception::ReloadTimeout) do
+              response.reload_until_finished!(timeout: 0.01, interval: 0.001)
+            end
+          end
+        end
+      end
+
+      WebMock.assert_not_requested(:any, /.*/)
+    ensure
+      WebMock.reset!
+    end
   end
 
   describe "statuses" do

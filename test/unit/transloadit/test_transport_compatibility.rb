@@ -301,6 +301,52 @@ describe "Faraday transport compatibility" do
     assert_nil captured[:write_timeout]
   end
 
+  it "respects Net::HTTP.default_configuration when capping per-request timeouts" do
+    skip "Net::HTTP.default_configuration unavailable" unless Net::HTTP.respond_to?(:default_configuration)
+
+    original_config = Net::HTTP.default_configuration
+    Net::HTTP.default_configuration = {open_timeout: 2, read_timeout: 120}
+    endpoint = "https://api2.example.test/assemblies/assembly-id"
+
+    captured_short = nil
+    short_request = Transloadit::Request.new(endpoint, timeout: 10.0)
+    short_conn = Faraday.new(url: "https://api2.example.test") do |connection|
+      connection.adapter :test do |stub|
+        stub.get("/assemblies/assembly-id") do |env|
+          captured_short = env.request.to_h
+          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
+        end
+      end
+    end
+    with_singleton_method(short_request, :connection_for, proc { |_base_url| short_conn }) do
+      short_request.get
+    end
+
+    _(captured_short[:open_timeout]).must_equal 2
+    _(captured_short[:read_timeout]).must_equal 10.0
+    _(captured_short[:write_timeout]).must_equal 10.0
+
+    captured_long = nil
+    long_request = Transloadit::Request.new(endpoint, timeout: 90.0)
+    long_conn = Faraday.new(url: "https://api2.example.test") do |connection|
+      connection.adapter :test do |stub|
+        stub.get("/assemblies/assembly-id") do |env|
+          captured_long = env.request.to_h
+          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
+        end
+      end
+    end
+    with_singleton_method(long_request, :connection_for, proc { |_base_url| long_conn }) do
+      long_request.get
+    end
+
+    _(captured_long[:open_timeout]).must_equal 2
+    _(captured_long[:read_timeout]).must_equal 90.0
+    assert_nil captured_long[:write_timeout]
+  ensure
+    Net::HTTP.default_configuration = original_config if Net::HTTP.respond_to?(:default_configuration=)
+  end
+
   it "rejects invalid per-request timeout values" do
     [0, -1, Float::INFINITY, Float::NAN, "5", Complex(1, 1)].each do |invalid_timeout|
       assert_raises(ArgumentError, "Expected ArgumentError for #{invalid_timeout.inspect}") do

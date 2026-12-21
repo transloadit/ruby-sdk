@@ -269,17 +269,23 @@ class Transloadit::Request
     return if timeout.nil?
 
     fallback = request.options.timeout
-    request.options.timeout = _cap_timeout(fallback, timeout)
-    request.options.open_timeout = _cap_timeout(request.options.open_timeout || fallback, timeout)
-    request.options.read_timeout = _cap_timeout(request.options.read_timeout || fallback, timeout)
-    request.options.write_timeout = _cap_timeout(request.options.write_timeout || fallback, timeout)
+    request.options.timeout = _cap_timeout(fallback, timeout, nil)
+    request.options.open_timeout = _cap_timeout(request.options.open_timeout || fallback, timeout, :open_timeout)
+    request.options.read_timeout = _cap_timeout(request.options.read_timeout || fallback, timeout, :read_timeout)
+    request.options.write_timeout = _cap_timeout(request.options.write_timeout || fallback, timeout, :write_timeout)
   end
 
-  def _cap_timeout(existing, limit)
-    if existing
-      [existing, limit].min
-    elsif limit < DEFAULT_TRANSPORT_TIMEOUT
-      limit
+  def _cap_timeout(existing, limit, phase)
+    return [existing, limit].min if existing
+
+    if phase && defined?(Net::HTTP) && Net::HTTP.respond_to?(:default_configuration)
+      config = Net::HTTP.default_configuration
+      if config.is_a?(Hash) && config.key?(phase)
+        configured = config[phase]
+        return configured ? [configured, limit].min : limit
+      end
     end
+
+    limit if limit < DEFAULT_TRANSPORT_TIMEOUT
   end
 end
