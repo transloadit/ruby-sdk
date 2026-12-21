@@ -584,6 +584,49 @@ transloadit.assembly(:tries => 2).create! open('/PATH/TO/FILE.mpg')
 transloadit.assembly(:tries => 0).create! open('/PATH/TO/FILE.mpg')
 ```
 
+### 12. Trusted API hosts and custom endpoints
+
+Absolute URLs passed to `Transloadit::Request` or followed from an Assembly
+response's `assembly_ssl_url` (`reload!` and `cancel!`) must use `https://` and
+match a configured trusted host. Relative paths (such as `"/assemblies"`)
+continue to resolve against the default `https://api2.transloadit.com/`
+endpoint, and HTTP redirects are not followed.
+
+By default, `Transloadit::Request.trusted_hosts` is `["*.transloadit.com"]`,
+which covers production API and Assembly status hosts including multi-level
+subdomains such as `api2-jane.transloadit.com` and `api2.jane.transloadit.com`.
+Plain HTTP, lookalike suffixes, the apex domain (`transloadit.com`), embedded
+userinfo, unconfigured non-default ports, and malformed or hostless Assembly
+status URLs raise `ArgumentError` before any network request is made.
+
+**Compatibility note:** Previous v4 releases accepted arbitrary absolute URLs
+(including `http://`) in `Transloadit::Request`. Development domains
+(`*.transloadit.dev`, `*.transloadit.work`) and custom HTTPS endpoints are now
+opt-in and must be configured explicitly:
+
+```ruby
+# Allow Transloadit development domains or a custom HTTPS endpoint globally
+Transloadit::Request.trusted_hosts = Transloadit::Request::DEFAULT_TRUSTED_HOSTS + [
+  "*.transloadit.dev",
+  "*.transloadit.work",
+  "api2.example.test",
+  "api2.example.test:8443"
+]
+
+# Restore the default trusted hosts (for example, in test teardown)
+Transloadit::Request.reset_trusted_hosts!
+
+# Or scope custom trusted hosts to a single Request without changing globals
+Transloadit::Request.new(
+  "https://api2.example.test/assemblies/123",
+  "MY_TRANSLOADIT_SECRET",
+  trusted_hosts: ["api2.example.test"]
+).get
+```
+
+Plain `http://` is never accepted for absolute API URLs, even for configured
+trusted hosts.
+
 ## Example
 
 A small sample tutorials of using the Transloadit Ruby SDK to optimize an image, encode MP3 audio, add ID3 tags,

@@ -6,19 +6,17 @@ module Transloadit::Response::Assembly
   attr_accessor :transloadit
 
   def reload!
-    url = assembly_ssl_url
-    raise ArgumentError, "Assembly response does not include a status URL" if url.nil? || url.empty?
-
-    replace Transloadit::Request.new(url).get
+    replace Transloadit::Request.new(_validated_status_url).get
   end
 
   def cancel!
-    return replace Transloadit::Request.new(assembly_ssl_url).delete unless transloadit
+    url = _validated_status_url
+    return replace Transloadit::Request.new(url).delete unless transloadit
 
     auth = transloadit.to_hash
     # Separate cancellation attempts must not produce the same signed payload.
     auth[:nonce] = SecureRandom.uuid unless transloadit.secret.to_s.empty?
-    replace Transloadit::Request.new(assembly_ssl_url, transloadit.secret)
+    replace Transloadit::Request.new(url, transloadit.secret)
       .delete(params: {auth: auth})
   end
 
@@ -95,5 +93,16 @@ module Transloadit::Response::Assembly
     end
 
     raise Transloadit::Exception::ReloadLimitReached
+  end
+
+  private
+
+  def _validated_status_url
+    url = assembly_ssl_url
+    unless url.is_a?(String) && !url.empty?
+      raise ArgumentError, "Assembly response does not include a status URL"
+    end
+
+    Transloadit::Request.validate_absolute_url(url)
   end
 end
