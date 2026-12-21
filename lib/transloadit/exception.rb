@@ -50,7 +50,9 @@ module Transloadit::Exception
   end
 
   # Exception raised when an API response does not contain valid JSON.
-  class InvalidResponse < StandardError
+  # It remains a MultiJson::ParseError so existing rescue clauses keep working;
+  # +data+ and +raw_body+ both return the original body.
+  class InvalidResponse < MultiJson::ParseError
     # @return [Integer] the HTTP status of the invalid response
     attr_reader :status
 
@@ -58,9 +60,11 @@ module Transloadit::Exception
     attr_reader :raw_body
 
     def initialize(status:, raw_body:)
+      # Only the message is passed on: MultiJson versions differ in their other arguments.
+      super("Transloadit returned invalid JSON (HTTP #{status})")
       @status = status
       @raw_body = raw_body
-      super("Transloadit returned invalid JSON (HTTP #{status})")
+      @data = raw_body
     end
   end
 end

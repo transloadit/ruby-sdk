@@ -44,11 +44,13 @@ class Transloadit::Response
     return @body if instance_variable_defined?(:@body)
 
     # Some MultiJson adapters accept empty input as nil instead of reporting a parse error.
-    if @raw_body.to_s.strip.empty?
+    if @raw_body.to_s.b.strip.empty?
       raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: @raw_body)
     end
 
     @body = Transloadit::JsonParser.load(@raw_body)
+  rescue Transloadit::Exception::InvalidResponse
+    raise
   rescue MultiJson::ParseError => error
     raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: @raw_body), cause: error
   end

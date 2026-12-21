@@ -72,17 +72,12 @@ describe Transloadit::Response do
     end
   end
 
-  it "must handle blank bodies like the installed MultiJson version" do
+  it "must reject blank bodies regardless of the installed MultiJson version" do
     [nil, "", " \n"].each do |body|
       response = Transloadit::Response.new(body: body, headers: {}, status: 204)
 
-      begin
-        MultiJson.load(body)
-      rescue MultiJson::ParseError
-        assert_raises(MultiJson::ParseError) { response.body }
-      else
-        assert_nil response.body
-      end
+      error = assert_raises(Transloadit::Exception::InvalidResponse) { response.body }
+      _(error.status).must_equal 204
     end
   end
 
@@ -111,8 +106,8 @@ describe Transloadit::Response do
   it "must parse a successful body only once" do
     response = Transloadit::Response.new(body: '{"ok":"ASSEMBLY_COMPLETED"}', headers: {}, status: 200)
     calls = 0
-    parser = MultiJson.method(:load)
-    with_singleton_method(MultiJson, :load, proc { |raw|
+    parser = Transloadit::JsonParser.method(:load)
+    with_singleton_method(Transloadit::JsonParser, :load, proc { |raw|
       calls += 1
       parser.call(raw)
     }) do
@@ -137,7 +132,7 @@ describe Transloadit::Response do
     assert_nil null_response.body
     _(false_response.body).must_equal false
 
-    with_singleton_method(MultiJson, :load, proc { |_raw| raise "Body was parsed again" }) do
+    with_singleton_method(Transloadit::JsonParser, :load, proc { |_raw| raise "Body was parsed again" }) do
       assert_nil null_response.body
       _(false_response.body).must_equal false
     end
@@ -153,6 +148,15 @@ describe Transloadit::Response do
     _(error.raw_body).must_equal raw_body
     _(error.cause).must_be_kind_of MultiJson::ParseError
     _(error.message).must_equal "Transloadit returned invalid JSON (HTTP 502)"
+    _(error.message).wont_include "sensitive"
+  end
+
+  it "must keep invalid responses rescuable as MultiJson parse errors" do
+    response = Transloadit::Response.new(body: "invalid JSON", headers: {}, status: 500)
+
+    error = assert_raises(MultiJson::ParseError) { response.body }
+    _(error).must_be_kind_of Transloadit::Exception::InvalidResponse
+    _(error.data).must_equal "invalid JSON"
   end
 
   it "must wrap parse failures raised through attribute access" do

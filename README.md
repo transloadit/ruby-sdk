@@ -172,8 +172,9 @@ state (e.g., `assembly.completed?` vs. checking the result of
 Transloadit HTTP API.
 
 Responses parse their JSON body once and discard that cached value when reloaded
-or replaced. If the API or an upstream proxy returns invalid JSON, accessing
-`body` or a response attribute raises `Transloadit::Exception::InvalidResponse`.
+or replaced. If the API or an upstream proxy returns invalid or empty JSON,
+accessing `body` or a response attribute raises
+`Transloadit::Exception::InvalidResponse`, a subclass of `MultiJson::ParseError`.
 The exception exposes `status`, `raw_body`, and the original parser error through
 `cause` when available. Its message includes the HTTP status without including the
 response body. Treat the raw diagnostics as potentially sensitive when handling
