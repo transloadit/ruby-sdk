@@ -17,7 +17,7 @@ class Transloadit::Request
   # Default trusted host patterns for absolute Transloadit API URLs.
   # Development domains such as "*.transloadit.dev" and "*.transloadit.work"
   # are opt-in and must be added explicitly to {.trusted_hosts=}.
-  DEFAULT_TRUSTED_HOSTS = ["*.transloadit.com"].freeze
+  DEFAULT_TRUSTED_HOSTS = ["*.transloadit.com".freeze].freeze
 
   # Valid DNS hostname label (RFC 1123, ASCII).
   HOSTNAME_LABEL_PATTERN = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
@@ -36,7 +36,10 @@ class Transloadit::Request
   class << self
     # @return [Array<String>] frozen list of trusted host patterns for absolute API URLs
     def trusted_hosts
-      @trusted_hosts ||= DEFAULT_TRUSTED_HOSTS
+      return @trusted_hosts if defined?(@trusted_hosts) && !@trusted_hosts.nil?
+      return superclass.trusted_hosts if superclass.respond_to?(:trusted_hosts)
+
+      DEFAULT_TRUSTED_HOSTS
     end
 
     # Sets the trusted host patterns allowed for absolute HTTPS API URLs.
@@ -49,11 +52,12 @@ class Transloadit::Request
       @trusted_hosts = _normalize_trusted_hosts(hosts)
     end
 
-    # Restores {.trusted_hosts} to {DEFAULT_TRUSTED_HOSTS}.
+    # Restores {.trusted_hosts} to {DEFAULT_TRUSTED_HOSTS} (or clears a subclass override).
     #
-    # @return [Array<String>] the default trusted host list
+    # @return [Array<String>] the effective trusted host list
     def reset_trusted_hosts!
-      @trusted_hosts = DEFAULT_TRUSTED_HOSTS
+      @trusted_hosts = equal?(Transloadit::Request) ? DEFAULT_TRUSTED_HOSTS : nil
+      trusted_hosts
     end
 
     # Checks whether a hostname and port match the configured (or supplied) trusted hosts.
@@ -104,16 +108,22 @@ class Transloadit::Request
 
     def _parse_url(url)
       raise ArgumentError, "API URL must not be blank" if url.nil?
-      unless url.is_a?(String) || url.is_a?(URI)
+
+      raw = if url.is_a?(String)
+        url
+      elsif url.is_a?(URI)
+        url.to_s
+      elsif url.respond_to?(:to_str)
+        url.to_str
+      else
         raise ArgumentError, "API URL must be a String or URI"
       end
-
-      raw = url.to_s
+      raise ArgumentError, "API URL must be a String or URI" unless raw.is_a?(String)
       raise ArgumentError, "API URL must not be blank" if raw.empty?
       raise ArgumentError, "Absolute API URLs must use HTTPS" if raw.start_with?("//")
 
       URI.parse(raw)
-    rescue URI::InvalidURIError
+    rescue URI::Error
       raise ArgumentError, "Invalid API URL"
     end
 
@@ -142,7 +152,7 @@ class Transloadit::Request
         raise ArgumentError, "trusted_hosts must be an Enumerable of host patterns"
       end
 
-      hosts.map { |entry| _normalize_trusted_host(entry) }.uniq.freeze
+      hosts.to_a.map { |entry| _normalize_trusted_host(entry) }.uniq.freeze
     end
 
     def _normalize_trusted_host(entry)
@@ -196,9 +206,6 @@ class Transloadit::Request
     end
   end
 
-  # @return [URI] the API endpoint for the request
-  attr_reader :url
-
   # @return [String] the authentication secret to sign the request with
   attr_accessor :secret
 
@@ -217,6 +224,11 @@ class Transloadit::Request
     self.secret = secret
   end
 
+  # @return [URI] a defensive copy of the API endpoint URI for the request
+  def url
+    @url.dup
+  end
+
   #
   # Performs an HTTP GET to the request's URL. Takes an optional hash of
   # query params.
@@ -226,7 +238,7 @@ class Transloadit::Request
   #
   def get(params = {})
     request! do
-      api.get(url.path + to_query(params), nil, API_HEADERS)
+      api.get(@url.path + to_query(params), nil, API_HEADERS)
     end
   end
 
@@ -239,7 +251,7 @@ class Transloadit::Request
   #
   def delete(payload = {})
     request! do
-      api.delete(url.path) do |request|
+      api.delete(@url.path) do |request|
         request.headers.update(API_HEADERS)
         request.body = to_payload(payload)
       end
@@ -255,7 +267,7 @@ class Transloadit::Request
   #
   def post(payload = {})
     request! do
-      api.post(url.path, to_payload(payload), API_HEADERS)
+      api.post(@url.path, to_payload(payload), API_HEADERS)
     end
   end
 
@@ -268,7 +280,7 @@ class Transloadit::Request
   #
   def put(payload = {})
     request! do
-      api.put(url.path, to_payload(payload), API_HEADERS)
+      api.put(@url.path, to_payload(payload), API_HEADERS)
     end
   end
 
@@ -276,7 +288,7 @@ class Transloadit::Request
   # @return [String] a human-readable version of the prepared Request
   #
   def inspect
-    url.to_s.inspect
+    @url.to_s.inspect
   end
 
   #
@@ -293,7 +305,7 @@ class Transloadit::Request
   protected
 
   def url=(value)
-    @url = self.class.validate_url(value, trusted_hosts: @trusted_hosts)
+    @url = self.class.validate_url(value, trusted_hosts: @trusted_hosts).freeze
     @api = nil
   end
 
@@ -305,9 +317,9 @@ class Transloadit::Request
   # @return [Faraday::Connection] the API endpoint for this instance
   #
   def api
-    @api ||= if url.host
-      base = "#{url.scheme}://#{url.host.downcase}"
-      base = "#{base}:#{url.port}" if url.port && url.port != url.default_port
+    @api ||= if @url.host
+      base = "#{@url.scheme}://#{@url.host.downcase}"
+      base = "#{base}:#{@url.port}" if @url.port && @url.port != @url.default_port
       connection_for(base)
     else
       connection_for("#{API_ENDPOINT.scheme}://#{API_ENDPOINT.host}")

@@ -186,6 +186,7 @@ describe Transloadit::Request do
         "https://api2.transloadit.com./assemblies/123",
         "https://user:pass@api2.transloadit.com/assemblies/123",
         "https://api2.transloadit.com\\@evil.example/assemblies",
+        "mailto:hello",
         "not a valid url ://"
       ].each do |endpoint|
         assert_raises(ArgumentError, "Expected #{endpoint.inspect} to be rejected") do
@@ -282,6 +283,64 @@ describe Transloadit::Request do
       end
 
       _(Transloadit::Request.trusted_hosts).must_equal ["api2.example.test"]
+    end
+
+    it "prevents in-place mutation of request.url from bypassing validation" do
+      endpoint = "https://api2.transloadit.com/assemblies/123"
+      stub_request(:get, endpoint).to_return(status: 200, body: '{"ok":"OK"}')
+
+      request = Transloadit::Request.new(endpoint)
+      returned_url = request.url
+      returned_url.scheme = "http"
+      returned_url.host = "evil.example"
+
+      _(request.url.to_s).must_equal endpoint
+      response = request.get
+      _(response["ok"]).must_equal "OK"
+      assert_requested(:get, endpoint)
+      assert_not_requested(:get, "http://evil.example/assemblies/123")
+    end
+
+    it "freezes default trusted host strings and materializes lazy enumerables eagerly" do
+      assert_raises(FrozenError) { Transloadit::Request::DEFAULT_TRUSTED_HOSTS.first.replace("evil.example") }
+
+      Transloadit::Request.trusted_hosts = ["api2.example.test"]
+      assert_raises(ArgumentError) do
+        Transloadit::Request.trusted_hosts = ["invalid*"].lazy
+      end
+      _(Transloadit::Request.trusted_hosts).must_equal ["api2.example.test"]
+
+      source = ["api2.example.test"]
+      Transloadit::Request.trusted_hosts = source.lazy
+      source << "evil.example"
+      _(Transloadit::Request.trusted_hosts).must_equal ["api2.example.test"]
+      assert_raises(ArgumentError) { Transloadit::Request.new("https://evil.example/assemblies") }
+    end
+
+    it "inherits parent trusted_hosts in Request subclasses unless overridden" do
+      subclass = Class.new(Transloadit::Request)
+      Transloadit::Request.trusted_hosts = ["api2.example.test"]
+
+      _(subclass.trusted_hosts).must_equal ["api2.example.test"]
+      assert_raises(ArgumentError) { subclass.new("https://api2.transloadit.com/assemblies") }
+      _(subclass.new("https://api2.example.test/assemblies").url.host).must_equal "api2.example.test"
+
+      subclass.trusted_hosts = ["sub.example.test"]
+      _(subclass.trusted_hosts).must_equal ["sub.example.test"]
+      _(Transloadit::Request.trusted_hosts).must_equal ["api2.example.test"]
+
+      subclass.reset_trusted_hosts!
+      _(subclass.trusted_hosts).must_equal ["api2.example.test"]
+    end
+
+    it "accepts Addressable::URI objects and validates them like strings" do
+      endpoint = "https://api2.transloadit.com/assemblies/123"
+      stub_request(:get, endpoint).to_return(status: 200, body: '{"ok":"OK"}')
+
+      response = Transloadit::Request.new(Addressable::URI.parse(endpoint)).get
+      _(response["ok"]).must_equal "OK"
+      assert_raises(ArgumentError) { Transloadit::Request.new(Addressable::URI.parse("http://api2.transloadit.com/assemblies")) }
+      assert_raises(ArgumentError) { Transloadit::Request.new(Addressable::URI.parse("https://evil.example/assemblies")) }
     end
   end
 
