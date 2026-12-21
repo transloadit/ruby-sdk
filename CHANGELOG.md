@@ -1,3 +1,26 @@
+### Unreleased
+
+### 4.2.2 / 2026-12-17
+
+- Fix response and notification decoding with JSON 3 on Ruby 3.1. Applications no longer need to pin JSON below 3 for the SDK.
+
+### 4.2.1 / 2026-12-09
+
+- Republish the 4.2.0 changes: the 4.2.0 gem on RubyGems was built without any files and cannot be required. The gemspec now refuses to build when `git ls-files` returns nothing.
+
+### 4.2.0 / 2026-12-09
+
+- Add `Transloadit#signed_assembly_params` to sign Assembly instructions on the server for browser uploads with Uppy.
+- Add `Transloadit#verify_notification!` to verify Assembly webhooks using the legacy SHA-1 form signature or the SHA-256 or SHA-384 `Transloadit-Signature` header.
+  It raises distinct exceptions under `Transloadit::Exception` for a missing Auth Secret (`MissingSecret`), failed authentication (`InvalidSignature`), or authenticated JSON without an Assembly status code (`InvalidNotification`).
+
+### 4.1.0 / 2026-10-18
+
+- Add `uploads: {name => io}` to Assembly options and `create!` for named multipart uploads, separate from signed JSON Instructions.
+- Send custom `fields` only in signed JSON, preserving numbers, booleans, arrays, objects, and null without duplicate form fields.
+- Keep IOs in legacy `fields` working as named uploads throughout v4, omit them from JSON, and warn to migrate to `uploads` before the next major release. Positional `file_N` uploads and `create!(fields: metadata)` overrides remain supported.
+- Restore in-memory uploads to their original position on rate-limit retries and raise a clear `IOError` when a non-seekable upload cannot be retried.
+
 ### 4.0.0 / 2026-09-03
 
 - BREAKING: Replace the long-dormant `rest-client` transport with Faraday 2 and `faraday-multipart`.

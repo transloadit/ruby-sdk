@@ -30,15 +30,15 @@ describe Transloadit::Assembly do
 
     it "must not wrap a hash step" do
       @assembly.options[:steps] = {foo: 1}
-      _(@assembly.steps).must_equal foo: 1
+      _(@assembly.steps).must_equal({foo: 1})
     end
 
     it "must produce Transloadit-compatible hash output" do
-      _(@assembly.to_hash).must_equal(
+      _(@assembly.to_hash).must_equal({
         auth: @transloadit.to_hash,
         steps: @assembly.steps,
         redirect_url: @redirect
-      )
+      })
     end
 
     it "must submit files for upload" do
@@ -109,7 +109,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["template_id"]).must_equal "TEMPLATE_ID"
+          _(JSON.parse(values["params"])["template_id"]).must_equal "TEMPLATE_ID"
         end
       end
 
@@ -121,8 +121,8 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(values["tag"]).must_equal "ninja-cat"
-          _(MultiJson.load(values["params"])["fields"]["tag"]).must_equal "ninja-cat"
+          _(values.keys).must_equal ["params"]
+          _(JSON.parse(values["params"])["fields"]["tag"]).must_equal "ninja-cat"
         end
       end
 
@@ -133,7 +133,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["steps"]).must_equal({"thumbs" => {"robot" => "/video/thumbs"}})
+          _(JSON.parse(values["params"])["steps"]).must_equal({"thumbs" => {"robot" => "/video/thumbs"}})
         end
       end
 
@@ -142,7 +142,7 @@ describe Transloadit::Assembly do
 
         assert_requested(:post, "https://api2.transloadit.com/assemblies") do |req|
           values = values_from_post_body(req.body)
-          _(MultiJson.load(values["params"])["steps"]).must_equal({"resize" => {"robot" => "/image/resize"}})
+          _(JSON.parse(values["params"])["steps"]).must_equal({"resize" => {"robot" => "/image/resize"}})
         end
       end
     end
@@ -170,7 +170,8 @@ describe Transloadit::Assembly do
             response = @assembly.create! open("lib/transloadit/version.rb")
             _(response["ok"]).must_equal "ASSEMBLY_COMPLETED"
           }
-          _(warning).must_include "Rate limit reached. Waiting for 0 seconds before retrying.\n"
+          # Dependencies may emit deprecation warnings on their first use.
+          _(warning.lines.count("Rate limit reached. Waiting for 0 seconds before retrying.\n")).must_equal 1
         end
       end
 

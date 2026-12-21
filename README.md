@@ -43,6 +43,37 @@ transloadit = Transloadit.new(
 )
 ```
 
+### Sign browser uploads with Uppy
+
+On your authenticated server endpoint, sign the Assembly instructions you
+choose for the upload. Return the resulting hash as the JSON response.
+
+```ruby
+options = transloadit.signed_assembly_params(
+  template_id: 'MY_TEMPLATE_ID',
+  notify_url: 'https://example.com/transloadit/notifications',
+  fields: { upload_id: 'MY_UPLOAD_ID' }
+)
+
+options.to_json
+```
+
+In the browser, return that response from Uppy's
+[`assemblyOptions`](https://uppy.io/docs/transloadit/#assemblyoptions) callback.
+The response contains `params`, the JSON string with your Assembly instructions
+and signed `fields`, and `signature`, its prefixed HMAC. Keep `params` as a string
+so Uppy sends the same bytes the server signed. Keep the Auth Secret on the
+server and give files to the uploader.
+
+Use `steps:` to supply inline instructions that can be shared with the browser.
+Keep credentials in a saved Template or reference stored Template Credentials
+from your steps. The helper generates a fresh `nonce` and sets `auth.expires`
+using the client's `duration` (five minutes by default). You can set an explicit
+expiry with `expires: '2030-01-02T03:04:05Z'` and supply your own unique `nonce:`.
+Request signatures default to `sha384:`.
+Set `algorithm:` to select `sha1`, `sha256`, `sha384`, or `sha512` according to
+your [Auth Key settings](https://transloadit.com/docs/api/authentication/).
+
 ### 1. Resize and store an image
 
 This example demonstrates how you can create an <dfn>Assembly</dfn> to resize an image
@@ -177,6 +208,38 @@ files = [open('puppies.jpg'), open('kittens.jpg'), open('ferrets.jpg')]
 response = assembly.create! *files
 ```
 
+For names that match a Step's `use.fields` selector, pass `uploads: {name => io}`
+to `assembly` or `create!`. Uploads are multipart parts and are excluded from
+the signed JSON Instructions. Open files in binary mode and close them after
+the request; the SDK leaves caller-owned files open.
+
+```ruby
+File.open('puppies.jpg', 'rb') do |photo|
+  response = transloadit.assembly(
+    steps: {
+      resize: {
+        robot: '/image/resize',
+        use: {fields: ['photo']},
+        width: 320,
+        height: 240
+      }
+    },
+    uploads: {photo: photo},
+    fields: {count: 2, enabled: false, details: {caption: 'Puppies'}}
+  ).create!
+end
+```
+
+Alternatively, use `assembly.create!(uploads: {photo: photo}, fields: metadata)`.
+Per-call `uploads` and `fields` each replace the corresponding Assembly option;
+`uploads: {}` clears only the `uploads` option. Legacy IOs configured in `fields`
+remain uploads for compatibility. Positional files still use `file_0`,
+`file_1`, and so on, and take precedence over named uploads with those names.
+Upload values must respond to `read`; the names `params` and `signature` are reserved.
+For rate-limit retries, in-memory uploads must also support `pos` and `seek`;
+the SDK restores their original position. A non-seekable upload raises `IOError`
+if a retry is needed, instead of sending consumed bytes again.
+
 ### 3. Parallel Assembly
 
 Transloadit allows you to perform several processing steps in parallel. You
@@ -232,9 +295,10 @@ has some nice examples for that.
 
 ### 5. Using fields
 
-Transloadit allows you to submit form field values that you'll get back in the
-notification. This is quite handy if you want to add additional custom metadata
-to the upload itself. You can use fields like the following:
+Transloadit allows you to submit custom metadata that you'll get back in the
+notification. `fields` is included once in the signed JSON Instructions and is
+never duplicated as form fields. Numbers, booleans, arrays, objects, and null
+retain their JSON types. You can use fields like the following:
 
 ```ruby
 require 'transloadit'
@@ -251,6 +315,17 @@ transloadit.assembly(
   }
 ).create! open('/PATH/TO/FILE.mpg')
 ```
+
+`create!(fields: metadata)` also sets custom fields and replaces any metadata
+configured on the Assembly. Uploads and metadata may use the same name.
+
+For compatibility, IO values passed directly in a `fields` hash still upload
+under their field names throughout v4, but emit a deprecation warning. They are
+excluded from JSON; other values in that hash remain custom metadata. Migrate
+from `assembly(fields: {photo: file, count: 2})` to
+`assembly(uploads: {photo: file}, fields: {count: 2})` before the next major release.
+Explicit `uploads` take precedence over legacy IOs with the same name. Existing
+`assembly(fields: {photo: file}).create!(fields: metadata)` calls continue working.
 
 ### 6. Notify URL
 
@@ -270,7 +345,47 @@ transloadit.assembly(
 ).create! open('/PATH/TO/FILE.mpg')
 ```
 
-Read up more on the <dfn>Notifications</dfn> [on Transloadit's documentation page](https://transloadit.com/docs/#notifications)
+Verify a [Webhook](https://transloadit.com/docs/api/webhooks/) before trusting
+its status. For the legacy SHA-1 `signature` form field, pass the decoded POST
+form fields with the original `transloadit` JSON string.
+
+```ruby
+# The original POST form values, without parsing or reserializing the JSON first.
+status = transloadit.verify_notification!(request.POST)
+```
+
+If your Auth Key sets `notification_signature_algo`, require the
+`Transloadit-Signature` header and pass the configured algorithm. Here is a Rack
+example for an Auth Key configured with `sha384`.
+
+```ruby
+status = transloadit.verify_notification!(
+  request.POST,
+  header_signature: request.get_header('HTTP_TRANSLOADIT_SIGNATURE'),
+  algorithm: 'sha384'
+)
+```
+
+Set `algorithm:` to `'sha256'` for a SHA-256 header. Setting it requires a valid
+header for that algorithm, even when the form includes a valid legacy signature.
+During migration you can pass the header without `algorithm:` to verify either
+header algorithm when present and accept legacy deliveries when it is absent.
+
+In Rails, pass `request.request_parameters` for the POST form fields and use
+`request.headers['Transloadit-Signature']` for the header.
+
+The helper accepts string or symbol form keys and also recognizes the `sha1:`
+prefix on the legacy form field. It compares the HMAC in constant time and
+raises `Transloadit::Exception::InvalidSignature` for missing, malformed, or
+mismatched authentication. Configure the Auth Secret from a trusted source.
+An absent secret raises `Transloadit::Exception::MissingSecret`. Authenticated
+invalid JSON raises `MultiJson::ParseError`. Authenticated JSON without an
+Assembly status code raises `Transloadit::Exception::InvalidNotification`.
+
+Use the verified Assembly ID to process deliveries idempotently. Read it with
+`status['assembly_id']` under the default MultiJson settings or
+`status[:assembly_id]` if your application enables symbolized keys. Handle a
+missing or null ID before updating any Assembly.
 
 ### 7. Other Assembly methods
 
