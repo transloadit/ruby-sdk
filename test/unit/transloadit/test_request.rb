@@ -186,6 +186,8 @@ describe Transloadit::Request do
         "https://api2..transloadit.com/assemblies/123",
         "https://api2.transloadit.com./assemblies/123",
         "https://user:pass@api2.transloadit.com/assemblies/123",
+        "https://@api2.transloadit.com/assemblies/123",
+        "https://:@api2.transloadit.com/assemblies/123",
         "https://api2.transloadit.com//assemblies/123",
         "https://api2.transloadit.com\\@evil.example/assemblies",
         "mailto:hello",
@@ -287,21 +289,21 @@ describe Transloadit::Request do
       _(Transloadit::Request.trusted_hosts).must_equal ["api2.example.test"]
     end
 
-    it "prevents in-place mutation of request.url from bypassing validation" do
+    it "deep-freezes request.url so in-place mutations fail immediately" do
       endpoint = "https://api2.transloadit.com/assemblies/123"
       stub_request(:get, endpoint).to_return(status: 200, body: '{"ok":"OK"}')
 
       request = Transloadit::Request.new(endpoint)
-      returned_url = request.url
-      returned_url.scheme = "http"
-      returned_url.host.replace("evil.example")
-      returned_url.path.replace("/pwned")
+      assert_raises(FrozenError) { request.url.scheme = "http" }
+      assert_raises(FrozenError) { request.url.host = "evil.example" }
+      assert_raises(FrozenError) { request.url.path = "/other" }
+      assert_raises(FrozenError) { request.url.host.replace("evil.example") }
+      assert_raises(FrozenError) { request.url.path.replace("/other") }
 
       _(request.url.to_s).must_equal endpoint
       response = request.get
       _(response["ok"]).must_equal "OK"
       assert_requested(:get, endpoint)
-      assert_not_requested(:get, "http://evil.example/pwned")
     end
 
     it "freezes default trusted host strings and materializes lazy enumerables eagerly" do

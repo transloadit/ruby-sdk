@@ -625,7 +625,10 @@ Transloadit::Request.new(
 ```
 
 Plain `http://` is never accepted for absolute API URLs, even for configured
-trusted hosts.
+trusted hosts. Assembly response helpers (`reload!` and `cancel!`) always
+validate `assembly_ssl_url` against the global `Transloadit::Request.trusted_hosts`
+list, so custom or development domains used with those helpers must be
+configured globally rather than via per-request `trusted_hosts:`.
 
 ## Example
 

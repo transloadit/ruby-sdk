@@ -1,6 +1,6 @@
 ### Unreleased
 
-- BREAKING: Require HTTPS and a configured trusted host for absolute API URLs in `Transloadit::Request` and Assembly `reload!`/`cancel!` status URLs, defaulting `Transloadit::Request.trusted_hosts` to `["*.transloadit.com"]` while preserving relative API paths. Plain `http://`, lookalike suffixes, embedded userinfo, unconfigured ports, and malformed/hostless Assembly status URLs now raise `ArgumentError` before any network request. Custom HTTPS endpoints and development domains (`*.transloadit.dev`, `*.transloadit.work`) are opt-in via `Transloadit::Request.trusted_hosts=` or per-request `trusted_hosts:` (see README section 12).
+- BREAKING: Require HTTPS and a configured trusted host for absolute API URLs in `Transloadit::Request` and Assembly `reload!`/`cancel!` status URLs, defaulting `Transloadit::Request.trusted_hosts` to `["*.transloadit.com"]` while preserving relative API paths. Plain `http://`, lookalike suffixes, embedded userinfo, unconfigured ports, and malformed/hostless Assembly status URLs now raise `ArgumentError` before any network request. Custom HTTPS endpoints and development domains (`*.transloadit.dev`, `*.transloadit.work`) are opt-in via `Transloadit::Request.trusted_hosts=` (required for Assembly `reload!`/`cancel!`) or per-request `trusted_hosts:` on `Transloadit::Request.new` (see README section 12).
 
 ### 4.2.2 / 2026-12-17
 

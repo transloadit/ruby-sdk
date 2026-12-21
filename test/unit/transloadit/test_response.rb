@@ -403,6 +403,8 @@ describe Transloadit::Response do
         "https://api2.transloadit.com.evil.example/assemblies/123",
         "https://api2.transloadit.dev/assemblies/123",
         "https://user:pass@api2-jane.transloadit.com/assemblies/123",
+        "https://@api2-jane.transloadit.com/assemblies/123",
+        "https://:@api2-jane.transloadit.com/assemblies/123",
         "https://api2-jane.transloadit.com//assemblies/123",
         "mailto:hello",
         "not a valid url ://"

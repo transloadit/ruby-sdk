@@ -125,6 +125,10 @@ class Transloadit::Request
       raise ArgumentError, "API URL must not be blank" if raw.empty?
       raise ArgumentError, "Absolute API URLs must use HTTPS" if raw.start_with?("//")
 
+      # URI.parse discards empty userinfo (e.g. "https://@host/path"), so check URI.split first.
+      userinfo = URI.split(raw)[1]
+      raise ArgumentError, "Absolute API URLs must not include userinfo" unless userinfo.nil?
+
       URI.parse(raw)
     rescue URI::Error
       raise ArgumentError, "Invalid API URL"
@@ -207,7 +211,15 @@ class Transloadit::Request
         normalized_host == pattern_host
       end
     end
+
+    def _freeze_uri(uri)
+      [uri.scheme, uri.user, uri.password, uri.host, uri.path, uri.query, uri.opaque, uri.fragment].each(&:freeze)
+      uri.freeze
+    end
   end
+
+  # @return [URI] the deep-frozen API endpoint URI for the request
+  attr_reader :url
 
   # @return [String] the authentication secret to sign the request with
   attr_accessor :secret
@@ -225,11 +237,6 @@ class Transloadit::Request
     @trusted_hosts = trusted_hosts.nil? ? nil : self.class.send(:_normalize_trusted_hosts, trusted_hosts)
     self.url = url
     self.secret = secret
-  end
-
-  # @return [URI] an independent copy of the API endpoint URI for the request
-  def url
-    URI.parse(@url.to_s)
   end
 
   #
@@ -308,7 +315,7 @@ class Transloadit::Request
   protected
 
   def url=(value)
-    @url = self.class.validate_url(value, trusted_hosts: @trusted_hosts).freeze
+    @url = self.class.send(:_freeze_uri, self.class.validate_url(value, trusted_hosts: @trusted_hosts))
     @api = nil
   end
 
