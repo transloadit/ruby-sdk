@@ -48,4 +48,23 @@ module Transloadit::Exception
       "reload_until_finished! reached limit specified in :tries option. This is not a rate limit and you may continue to poll for updates."
     end
   end
+
+  # Exception raised when an API response does not contain valid JSON.
+  # It remains a MultiJson::ParseError so existing rescue clauses keep working;
+  # +data+ and +raw_body+ both return the original body.
+  class InvalidResponse < MultiJson::ParseError
+    # @return [Integer] the HTTP status of the invalid response
+    attr_reader :status
+
+    # @return [String] the original body, which may contain sensitive diagnostics
+    attr_reader :raw_body
+
+    def initialize(status:, raw_body:)
+      # Only the message is passed on: MultiJson versions differ in their other arguments.
+      super("Transloadit returned invalid JSON (HTTP #{status})")
+      @status = status
+      @raw_body = raw_body
+      @data = raw_body
+    end
+  end
 end
