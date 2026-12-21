@@ -36,6 +36,15 @@ class Transloadit::Request
   # Default Net::HTTP open/read/write timeout when Faraday options are unset.
   DEFAULT_TRANSPORT_TIMEOUT = 60
 
+  # Faraday builds the adapter and request environment after the GET block.
+  # Check the polling budget in the last middleware before dispatch.
+  class PollDeadline < Faraday::Middleware
+    def on_request(env)
+      options[:apply_timeout].call(env.request)
+    end
+  end
+  private_constant :PollDeadline
+
   class << self
     # @return [Array<String>] frozen list of trusted host patterns for absolute API URLs
     def trusted_hosts
@@ -240,12 +249,14 @@ class Transloadit::Request
   # @param [String, nil] secret an optional secret with which to sign the request
   # @param [Enumerable<String>, nil] trusted_hosts optional per-request trusted host list
   # @param [Numeric, nil] timeout an optional per-request timeout bound in seconds
+  # @param [Proc, nil] remaining_time returns the remaining polling budget in seconds
   #
-  def initialize(url, secret = nil, trusted_hosts: nil, timeout: nil)
+  def initialize(url, secret = nil, trusted_hosts: nil, timeout: nil, remaining_time: nil)
     @trusted_hosts = trusted_hosts.nil? ? nil : self.class.send(:_normalize_trusted_hosts, trusted_hosts)
     self.url = url
     self.secret = secret
     @timeout = _validate_timeout(timeout)
+    @remaining_time = remaining_time
   end
 
   #
@@ -255,10 +266,10 @@ class Transloadit::Request
   # @param  [Hash] params additional query parameters
   # @return [Transloadit::Response] the response
   #
-  def get(params = {}, &remaining_time)
+  def get(params = {}, &_ignored)
     request! do
       api.get(@url.path + to_query(params), nil, API_HEADERS) do |request|
-        _apply_request_timeout(request, &remaining_time)
+        _apply_request_timeout(request)
       end
     end
   end
@@ -356,6 +367,7 @@ class Transloadit::Request
     Faraday.new(url: base_url) do |connection|
       connection.request :multipart
       connection.request :url_encoded
+      connection.use PollDeadline, apply_timeout: method(:_cap_timeouts) if @remaining_time
       connection.adapter Faraday.default_adapter
     end
   end
@@ -472,15 +484,24 @@ class Transloadit::Request
   end
 
   def _apply_request_timeout(request)
-    return if timeout.nil?
+    return unless timeout || @remaining_time
 
-    options = request.options
+    if @remaining_time
+      return if api.builder.handlers.include?(PollDeadline)
+
+      # A custom connection can supply its own stack. Build it before
+      # measuring the budget without modifying its middleware.
+      api.builder.app
+    end
+    _cap_timeouts(request.options)
+  end
+
+  def _cap_timeouts(options)
     fallback = options.timeout
-    net_http = defined?(Faraday::Adapter::NetHttp) && api.builder.adapter.klass == Faraday::Adapter::NetHttp
+    net_http = defined?(Faraday::Adapter::NetHttp) && api.builder.adapter.klass <= Faraday::Adapter::NetHttp
     defaults = Net::HTTP.default_configuration if net_http && Net::HTTP.respond_to?(:default_configuration)
 
-    # URL validation and connection setup also consume the polling budget.
-    limit = block_given? ? [timeout, yield].min : timeout
+    limit = @remaining_time ? [timeout, @remaining_time.call].compact.min : timeout
     options.timeout = [fallback, limit].compact.min
     %i[open_timeout read_timeout write_timeout].each do |phase|
       existing = options[phase] || fallback

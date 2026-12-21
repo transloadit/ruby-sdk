@@ -130,7 +130,7 @@ completed, or examine other attributes of the request.
 # returns the unique API ID of the assembly
 response[:assembly_id] # => '9bd733a...'
 
-# returns the API URL endpoint for the assembly
+# reads the current status URL field with the default string-keyed parser
 response[:assembly_ssl_url] # => 'https://api2.vivian.transloadit.com/assemblies/9bd733a...'
 
 # checks how many bytes were expected / received by transloadit
@@ -183,15 +183,15 @@ Otherwise the first poll follows a 1-second delay (`interval:`). The delay grows
 With `timeout:`, the SDK uses a monotonic deadline and only limits the number of
 polls if you also set `tries:`. It raises `Transloadit::Exception::ReloadTimeout`
 if the next delay would reach or exceed the deadline, or if the budget runs out
-before dispatch. Each request's timeouts are capped at the time remaining after
-setup. Shorter transport timeouts still apply. Net::HTTP times each phase
-separately, so a request can finish after the deadline.
+before dispatch. The SDK caps each request's timeouts at the time remaining after
+Faraday builds the connection and adapter. Shorter transport timeouts still apply.
+Net::HTTP times each phase separately, so a request can finish after the deadline.
 
 A status rate limit (`status_rate_limit?`) leaves `finished?` false. Before retrying,
 the SDK waits at least the server's `info.retryIn` seconds, falling back to a
-numeric `Retry-After` header. This wait can exceed `max_interval:`. Polling stops
-with `Transloadit::Exception::InvalidResponse` if the response lacks both `ok`
-and `error`, even when the body is valid JSON.
+numeric `Retry-After` header. This wait can exceed `max_interval:`. Polling raises
+`Transloadit::Exception::InvalidResponse` if neither `ok` nor `error` contains a
+nonblank string, even when the body is valid JSON.
 
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).
@@ -652,8 +652,11 @@ and no `.` or `..` ID. A non-default port must be explicitly trusted.
 `response.assembly_ssl_url` retains the first valid URL across reloads and
 replacements, including rate-limit responses that omit it. If no valid URL is
 available, the helper returns `nil` and `reload!` and `cancel!` raise
-`ArgumentError` before sending a request. `response[:assembly_ssl_url]` reads
-the field from the current body.
+`ArgumentError` before sending a request.
+
+To read the raw field from the current body, use `response[:assembly_ssl_url]`
+with the default string keys or `response.body[:assembly_ssl_url]` with symbolized
+keys. For a custom mapping, use its own lookup method on `response.body`.
 
 ## Example
 

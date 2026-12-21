@@ -234,6 +234,13 @@ describe Transloadit::Response do
       end
     end
 
+    it "must ignore caller blocks when reloading with a timeout" do
+      VCR.use_cassette "fetch_assembly_ok" do
+        @response.reload!(timeout: 5) { flunk "reload! yielded to the caller" }
+      end
+      _(@response.completed?).must_equal true
+    end
+
     it "must allow canceling" do
       VCR.use_cassette "cancel_assembly" do
         @response.cancel!
@@ -599,6 +606,49 @@ describe Transloadit::Response do
       WebMock.reset!
     end
 
+    def with_slow_adapter(setup_time)
+      now = 0.0
+      calls = []
+      adapter = Class.new(Faraday::Adapter) do
+        define_method(:initialize) do |app|
+          super(app)
+          now += setup_time
+        end
+
+        define_method(:call) do |env|
+          super(env)
+          calls << [now, *env.request.to_h.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)]
+          save_response(env, 200, '{"ok":"ASSEMBLY_COMPLETED"}', {})
+        end
+      end
+
+      Faraday::Adapter.register_middleware(transloadit_slow: adapter)
+      with_singleton_method(Faraday, :default_adapter, proc { :transloadit_slow }) do
+        with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
+          with_singleton_method(@response, :sleep, proc { |delay| now += delay }) { yield calls }
+        end
+      end
+    ensure
+      Faraday::Adapter.unregister_middleware(:transloadit_slow)
+    end
+
+    it "must skip dispatch when lazy adapter construction exhausts the deadline" do
+      with_slow_adapter(4) do |calls|
+        error = assert_raises(Transloadit::Exception::ReloadTimeout) { @response.reload_until_finished!(timeout: 5) }
+        _(calls).must_be_empty
+        _(error.timeout).must_equal 5
+        _(error.response).must_be_same_as @response
+      end
+    end
+
+    it "must deduct lazy adapter construction from every timeout at dispatch" do
+      with_slow_adapter(1) do |calls|
+        @response.reload_until_finished!(timeout: 5)
+        _(calls).must_equal [[2, 3, 3, 3, 3]]
+        _(@response.completed?).must_equal true
+      end
+    end
+
     it "must raise ReloadTimeout immediately when retryIn exceeds the remaining timeout budget" do
       WebMock.reset!
       now = 50.0
@@ -820,6 +870,7 @@ describe Transloadit::Response do
       WebMock.reset!
       [
         [200, "null"], [200, "false"], [200, "[]"], [200, '"ok"'], [200, "{}"],
+        [200, '{"ok":""}'], [200, '{"ok":"  "}'], [200, '{"error":false}'],
         [503, '{"message":"temporarily unavailable"}']
       ].each do |status, payload|
         response = Transloadit::Response.new(
@@ -864,12 +915,30 @@ describe Transloadit::Response do
 
         super
       end
+
+      def fetch(key, ...)
+        raise TypeError, "expected String key" unless key.is_a?(String)
+
+        super
+      end
+    end
+    false_default_hash = Class.new(Hash) do
+      def initialize
+        super(false)
+      end
+    end
+    default_proc_hash = Class.new(Hash) do
+      def initialize
+        super { "ASSEMBLY_COMPLETED" }
+      end
     end
 
     {
       "symbolized keys" => {symbolize_keys: true},
       "a string-only mapping" => {object_class: string_only_mapping},
       "a string-only Hash" => {object_class: string_only_hash},
+      "a Hash with a false default" => {object_class: false_default_hash},
+      "a symbolized Hash with a default proc" => {object_class: default_proc_hash, symbolize_keys: true},
       "a Struct without retryIn" => {object_class: Struct.new(:ok, :error, :info, :message, :assembly_ssl_url)}
     }.each do |shape, options|
       it "must poll, retry and validate status with #{shape}" do
@@ -904,9 +973,11 @@ describe Transloadit::Response do
         _(response.completed?).must_equal true
         _(response.finished?).must_equal true
 
-        response.replace(Transloadit::Response.new(body: '{"message":"unavailable"}', headers: {}, status: 503))
-        error = assert_raises(Transloadit::Exception::InvalidResponse) { response.reload_until_finished!(tries: 0) }
-        _(error.status).must_equal 503
+        ["{}", '{"message":"unavailable"}'].each do |body|
+          response.replace(Transloadit::Response.new(body: body, headers: {}, status: 503))
+          error = assert_raises(Transloadit::Exception::InvalidResponse) { response.reload_until_finished!(tries: 0) }
+          _(error.status).must_equal 503
+        end
       ensure
         adapter.defaults(:load, original_defaults)
         adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options

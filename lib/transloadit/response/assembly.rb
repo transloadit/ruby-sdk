@@ -6,8 +6,8 @@ module Transloadit::Response::Assembly
   # @return [Transloadit, nil] the client used to authenticate Assembly actions
   attr_accessor :transloadit
 
-  def reload!(timeout: nil, &remaining_time)
-    replace Transloadit::Request.new(_validated_status_url, timeout: timeout).get(&remaining_time)
+  def reload!(timeout: nil, &_ignored)
+    replace Transloadit::Request.new(_validated_status_url, timeout: timeout).get
   end
 
   def cancel!
@@ -107,7 +107,7 @@ module Transloadit::Response::Assembly
   # @return [Transloadit::Response] self once finished
   # @raise [Transloadit::Exception::ReloadLimitReached] when :tries is exhausted
   # @raise [Transloadit::Exception::ReloadTimeout] when :timeout is exceeded
-  # @raise [Transloadit::Exception::InvalidResponse] when an Assembly status is missing
+  # @raise [Transloadit::Exception::InvalidResponse] when neither +ok+ nor +error+ is a nonblank string
   def reload_until_finished!(options = {})
     tries, timeout, interval, max_interval = _parse_reload_options(options)
     deadline = timeout ? _monotonic_time + timeout : nil
@@ -150,11 +150,12 @@ module Transloadit::Response::Assembly
   private
 
   def _poll_finished?
-    if _field("ok").nil? && _field("error").nil?
-      raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
+    %w[ok error].each do |name|
+      value = _field(name)
+      return finished? if value.is_a?(String) && value.match?(/[^[:space:]]/)
     end
 
-    finished?
+    raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
   end
 
   def _field(name)
@@ -177,15 +178,19 @@ module Transloadit::Response::Assembly
   def _lookup_key(object, name)
     return nil if object.is_a?(Struct) && !object.members.include?(name.to_sym)
 
-    value = object[name]
+    value = _read_key(object, name)
     return value unless value.nil?
 
     begin
-      object[name.to_sym]
+      _read_key(object, name.to_sym)
     rescue TypeError
       # Some MultiJson object classes only accept string keys.
       nil
     end
+  end
+
+  def _read_key(object, key)
+    object.is_a?(Hash) ? object.fetch(key, nil) : object[key]
   end
 
   def _validated_status_url
@@ -253,7 +258,9 @@ module Transloadit::Response::Assembly
   end
 
   def _reload_with_deadline!(deadline, timeout)
-    reload!(timeout: _remaining_time!(deadline, timeout)) { _remaining_time!(deadline, timeout) }
+    remaining_time = -> { _remaining_time!(deadline, timeout) }
+    remaining_time.call
+    replace Transloadit::Request.new(_validated_status_url, remaining_time: remaining_time).get
   rescue Transloadit::Exception::RequestFailed => error
     _remaining_time!(deadline, timeout) if _timeout_error?(error)
     raise

@@ -76,7 +76,7 @@ module Transloadit::Exception
     end
   end
 
-  # Exception raised when an API response does not contain valid JSON.
+  # Raised for invalid JSON or when polling finds no usable Assembly status.
   # It remains a MultiJson::ParseError so existing rescue clauses keep working;
   # +data+ and +raw_body+ both return the original body.
   class InvalidResponse < MultiJson::ParseError

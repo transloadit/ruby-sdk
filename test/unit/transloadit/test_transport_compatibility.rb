@@ -223,6 +223,14 @@ describe "Faraday transport compatibility" do
     _(error.cause).must_be_kind_of Faraday::ConnectionFailed
   end
 
+  it "ignores caller blocks on GET requests with a timeout" do
+    endpoint = "https://api2.example.test/assemblies/assembly-id"
+    stub_request(:get, endpoint).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
+
+    response = Transloadit::Request.new(endpoint, timeout: 5).get { flunk "get yielded to the caller" }
+    _(response["ok"]).must_equal "ASSEMBLY_COMPLETED"
+  end
+
   it "bounds per-request Faraday timeouts without leaking timeout into query params" do
     endpoint = "https://api2.example.test/assemblies/assembly-id"
     captured = nil
@@ -300,12 +308,12 @@ describe "Faraday transport compatibility" do
     _(captured.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)).must_equal [90, 90, 90, 90]
   end
 
-  def net_http_timeouts(timeout)
+  def net_http_timeouts(timeout, adapter: :net_http)
     endpoint = "https://api2.example.test/assemblies/assembly-id"
     stub_request(:get, endpoint).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
     captured = nil
     connection = Faraday.new(url: "https://api2.example.test") do |conn|
-      conn.adapter :net_http do |http|
+      conn.adapter adapter do |http|
         captured = [http.open_timeout, http.read_timeout, http.write_timeout]
       end
     end
@@ -316,6 +324,11 @@ describe "Faraday transport compatibility" do
 
   it "keeps Net::HTTP's default phase timeouts for long requests" do
     _(net_http_timeouts(599)).must_equal [60, 60, 60]
+  end
+
+  it "preserves shorter Net::HTTP defaults for inherited adapters" do
+    adapter = Class.new(Faraday::Adapter::NetHttp)
+    _(net_http_timeouts(90, adapter: adapter)).must_equal [60, 60, 60]
   end
 
   it "respects Net::HTTP.default_configuration when capping per-request timeouts" do
