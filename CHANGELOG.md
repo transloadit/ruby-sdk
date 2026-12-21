@@ -1,5 +1,8 @@
 ### Unreleased
 
+- Add `timeout:`, `interval:`, and `max_interval:` options with monotonic deadlines, bounded backoff (1s initial, 1.5x normal growth, 2x after throttling, 8s cap), per-request timeout bounding, prompt return for already-finished Assemblies, and `Transloadit::Exception::ReloadTimeout` to `Transloadit::Response::Assembly#reload_until_finished!`.
+- Validate and freeze retained HTTPS `assembly_ssl_url` values across response replacements, `reload!`, and `cancel!`.
+
 ### 4.2.2 / 2026-12-17
 
 - Fix response and notification decoding with JSON 3 on Ruby 3.1. Applications no longer need to pin JSON below 3 for the SDK.

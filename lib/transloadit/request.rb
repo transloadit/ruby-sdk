@@ -26,18 +26,23 @@ class Transloadit::Request
   # @return [String] the authentication secret to sign the request with
   attr_accessor :secret
 
+  # @return [Numeric, nil] optional per-request transport timeout in seconds
+  attr_reader :timeout
+
   #
   # Prepares a request against an endpoint URL, optionally with an encryption
   # secret. If only a path is passed, the API will automatically determine the
   # best server to use. If a full URL is given, the host provided will be
   # used.
   #
-  # @param [String] url    the API endpoint
-  # @param [String] secret an optional secret with which to sign the request
+  # @param [String] url     the API endpoint
+  # @param [String] secret  an optional secret with which to sign the request
+  # @param [Numeric, nil] timeout an optional per-request timeout bound in seconds
   #
-  def initialize(url, secret = nil)
+  def initialize(url, secret = nil, timeout: nil)
     self.url = URI.parse(url.to_s)
     self.secret = secret
+    @timeout = _validate_timeout(timeout)
   end
 
   #
@@ -49,7 +54,9 @@ class Transloadit::Request
   #
   def get(params = {})
     request! do
-      api.get(url.path + to_query(params), nil, API_HEADERS)
+      api.get(url.path + to_query(params), nil, API_HEADERS) do |request|
+        _apply_request_timeout(request)
+      end
     end
   end
 
@@ -65,6 +72,7 @@ class Transloadit::Request
       api.delete(url.path) do |request|
         request.headers.update(API_HEADERS)
         request.body = to_payload(payload)
+        _apply_request_timeout(request)
       end
     end
   end
@@ -78,7 +86,9 @@ class Transloadit::Request
   #
   def post(payload = {})
     request! do
-      api.post(url.path, to_payload(payload), API_HEADERS)
+      api.post(url.path, to_payload(payload), API_HEADERS) do |request|
+        _apply_request_timeout(request)
+      end
     end
   end
 
@@ -91,7 +101,9 @@ class Transloadit::Request
   #
   def put(payload = {})
     request! do
-      api.put(url.path, to_payload(payload), API_HEADERS)
+      api.put(url.path, to_payload(payload), API_HEADERS) do |request|
+        _apply_request_timeout(request)
+      end
     end
   end
 
@@ -236,5 +248,30 @@ class Transloadit::Request
   #
   def signature(params)
     "sha384:" + self.class._hmac(secret, params) if secret.to_s.length > 0
+  end
+
+  private
+
+  def _validate_timeout(value)
+    return nil if value.nil?
+
+    unless value.is_a?(Numeric) && value.real? && value.finite? && value > 0
+      raise ArgumentError, "timeout must be a positive number"
+    end
+
+    value
+  end
+
+  def _apply_request_timeout(request)
+    return if timeout.nil?
+
+    request.options.timeout = _cap_timeout(request.options.timeout, timeout)
+    request.options.open_timeout = _cap_timeout(request.options.open_timeout, timeout)
+    request.options.read_timeout = _cap_timeout(request.options.read_timeout, timeout)
+    request.options.write_timeout = _cap_timeout(request.options.write_timeout, timeout)
+  end
+
+  def _cap_timeout(existing, limit)
+    existing ? [existing, limit].min : limit
   end
 end

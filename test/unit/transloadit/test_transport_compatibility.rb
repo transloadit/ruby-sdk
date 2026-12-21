@@ -219,4 +219,46 @@ describe "Faraday transport compatibility" do
     _(error.message).must_equal "Transloadit request failed"
     _(error.cause).must_be_kind_of Faraday::ConnectionFailed
   end
+
+  it "bounds per-request Faraday timeouts without leaking timeout into query params" do
+    endpoint = "https://api2.example.test/assemblies/assembly-id"
+    captured = nil
+    request = Transloadit::Request.new(endpoint, timeout: 2.5)
+    test_connection = Faraday.new(url: "https://api2.example.test") do |connection|
+      connection.options.open_timeout = 1.0
+      connection.options.read_timeout = 10.0
+      connection.options.timeout = 60.0
+      connection.adapter :test do |stub|
+        stub.get("/assemblies/assembly-id") do |env|
+          captured = {
+            url: env.url.to_s,
+            headers: env.request_headers.dup,
+            options: env.request.to_h
+          }
+          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
+        end
+      end
+    end
+
+    with_singleton_method(request, :connection_for, proc { |_base_url| test_connection }) do
+      response = request.get
+      _(response["ok"]).must_equal "ASSEMBLY_COMPLETED"
+    end
+
+    _(captured[:url]).must_equal endpoint
+    _(captured[:headers].fetch("Transloadit-Client")).must_equal "ruby-sdk:#{Transloadit::VERSION}"
+    _(captured[:options][:timeout]).must_equal 2.5
+    _(captured[:options][:read_timeout]).must_equal 2.5
+    _(captured[:options][:write_timeout]).must_equal 2.5
+    # Shorter existing open_timeout on the connection is preserved rather than loosened.
+    _(captured[:options][:open_timeout]).must_equal 1.0
+  end
+
+  it "rejects invalid per-request timeout values" do
+    [0, -1, Float::INFINITY, Float::NAN, "5", Complex(1, 1)].each do |invalid_timeout|
+      assert_raises(ArgumentError, "Expected ArgumentError for #{invalid_timeout.inspect}") do
+        Transloadit::Request.new("https://api2.example.test/assemblies/assembly-id", timeout: invalid_timeout)
+      end
+    end
+  end
 end

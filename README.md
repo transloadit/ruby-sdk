@@ -165,16 +165,29 @@ API at the time the <dfn>Assembly</dfn> was created. You have to explicitly ask 
 # reloads the response's contents from the REST API
 response.reload!
 
-# reloads once per second until all processing is finished, up to number of
-# times specified in :tries option, otherwise will raise ReloadLimitReached
-response.reload_until_finished! tries: 300 # default is 600
+# reloads with bounded backoff until all processing is finished, up to the
+# :tries limit (default 600 when :timeout is not set), otherwise raises
+# Transloadit::Exception::ReloadLimitReached
+response.reload_until_finished! tries: 300
+
+# or bound total polling time with a monotonic deadline (:timeout), raising
+# Transloadit::Exception::ReloadTimeout when the deadline is exceeded
+response.reload_until_finished! timeout: 60, interval: 1, max_interval: 8
 ```
 
+`reload_until_finished!` returns immediately if the Assembly is already finished.
+Otherwise it polls using bounded backoff (defaulting to a 1-second initial `interval:`,
+1.5x growth on normal polls, 2x growth after throttling, and an 8-second `max_interval:`
+cap). When `timeout:` is set, monotonic time bounds both sleeps and per-request HTTP
+timeouts to the remaining budget (per-phase transport timeouts on Net::HTTP do not impose
+a single hard wall-clock cap on a multi-phase request), and `tries:` is unbounded unless
+also specified.
+
 Assembly status rate limits are temporary polling errors. `reload_until_finished!`
-keeps polling the original status URL and waits at least the server’s `info.retryIn`
-seconds (or a numeric `Retry-After` header) before retrying. `cancel!` also keeps
-using the original status URL. The `tries` limit still applies. A status rate limit does
-not make `finished?` return `true`; `status_rate_limit?` identifies this response.
+keeps polling the retained validated HTTPS status URL and waits at least the server's
+`info.retryIn` seconds (or a numeric `Retry-After` header) before retrying. `cancel!`
+also keeps using the retained status URL. A status rate limit does not make `finished?`
+return `true`; `status_rate_limit?` identifies this response.
 
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).
