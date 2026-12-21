@@ -1,6 +1,16 @@
 ### Unreleased
 
+### 5.0.0 / 2026-12-21
+
 - BREAKING: Require HTTPS and a configured trusted host for absolute API URLs in `Transloadit::Request` and Assembly `reload!`/`cancel!` status URLs, defaulting `Transloadit::Request.trusted_hosts` to `["*.transloadit.com"]` while preserving relative API paths. Plain `http://`, lookalike suffixes, embedded userinfo, unconfigured ports, and malformed/hostless Assembly status URLs now raise `ArgumentError` before any network request. `Request#url` is now deep-frozen (including for relative paths), so mutating it in place raises `FrozenError`; construct a new `Transloadit::Request` with the updated URL instead. Custom HTTPS endpoints and development domains (`*.transloadit.dev`, `*.transloadit.work`) are opt-in via `Transloadit::Request.trusted_hosts=` (required for Assembly `reload!`/`cancel!`) or per-request `trusted_hosts:` on `Transloadit::Request.new` (see README section 12).
+- `reload_until_finished!` now returns immediately for finished Assemblies, including errors. By default or with `tries` alone, it still waits one second before each poll unless the server asks for longer.
+- Check wrappers that forward `timeout`, `interval`, or `max_interval` to `reload_until_finished!`. Earlier versions ignored these options. Omit them or pass `nil` to keep one-second polling. A valid timing value enables bounded backoff.
+- Supply a Hash of options and use non-negative integers for `tries`. Timing values must be finite numbers in seconds. A timeout can be zero. Intervals must be positive, and an explicit `max_interval` must be at least the explicit `interval`. Values such as `timeout: false`, `timeout: "10"`, and `interval: 0` now raise `ArgumentError`.
+- `tries` defaults to 600 without `timeout`. With `timeout`, only an explicit `tries` limits attempts. Whichever limit comes first raises `ReloadLimitReached` (attempts) or `ReloadTimeout` (time).
+- The polling budget covers parsing, waits, and requests. At dispatch, the remaining time caps open, read, and write timeouts separately. A poll can finish after the deadline and still return a terminal result.
+- Assembly status rate limits (`status_rate_limit?`) no longer mark an Assembly as finished. Polling honors `info.retryIn` or a numeric `Retry-After` header. Both `reload!` and `cancel!` retain the original status URL.
+- `cancel!` authenticates with the client from `create!`, `get`, or `replay` and signs the request when the client has an Auth Secret. Cancellation without a client remains unsigned.
+- Cache parsed JSON until the response is reloaded or replaced. Empty or invalid JSON raises `Transloadit::Exception::InvalidResponse`, a `MultiJson::ParseError` with `status`, `raw_body`, and the parser error as `cause` when available.
 
 ### 4.2.2 / 2026-12-17
 
