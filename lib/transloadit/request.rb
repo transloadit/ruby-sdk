@@ -14,6 +14,19 @@ class Transloadit::Request
   # The default Transloadit API endpoint.
   API_ENDPOINT = URI.parse("https://api2.transloadit.com/")
 
+  # Default trusted host patterns for absolute Transloadit API URLs.
+  # Development domains such as "*.transloadit.dev" and "*.transloadit.work"
+  # are opt-in and must be added explicitly to {.trusted_hosts=}.
+  DEFAULT_TRUSTED_HOSTS = ["*.transloadit.com".freeze].freeze
+
+  # Valid DNS hostname label (RFC 1123, ASCII).
+  HOSTNAME_LABEL_PATTERN = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
+  private_constant :HOSTNAME_LABEL_PATTERN
+
+  # Valid TCP port string without leading zeroes.
+  PORT_PATTERN = /\A[1-9]\d{0,4}\z/
+  private_constant :PORT_PATTERN
+
   # The default headers to send to the API.
   API_HEADERS = {"Transloadit-Client" => "ruby-sdk:#{Transloadit::VERSION}"}
 
@@ -23,7 +36,193 @@ class Transloadit::Request
   # Default Net::HTTP open/read/write timeout when Faraday options are unset.
   DEFAULT_TRANSPORT_TIMEOUT = 60
 
-  # @return [String] the API endpoint for the request
+  class << self
+    # @return [Array<String>] frozen list of trusted host patterns for absolute API URLs
+    def trusted_hosts
+      return @trusted_hosts if defined?(@trusted_hosts) && !@trusted_hosts.nil?
+      return superclass.trusted_hosts if superclass.respond_to?(:trusted_hosts)
+
+      DEFAULT_TRUSTED_HOSTS
+    end
+
+    # Sets the trusted host patterns allowed for absolute HTTPS API URLs.
+    # Accepts exact hosts (e.g. "api2.example.test", "api2.example.test:8443")
+    # and wildcard subdomain patterns (e.g. "*.transloadit.com", "*.transloadit.dev").
+    #
+    # @param [Enumerable<String>] hosts trusted host patterns
+    # @return [Array<String>] the normalized, frozen trusted host list
+    def trusted_hosts=(hosts)
+      @trusted_hosts = _normalize_trusted_hosts(hosts)
+    end
+
+    # Restores {.trusted_hosts} to {DEFAULT_TRUSTED_HOSTS} (or clears a subclass override).
+    #
+    # @return [Array<String>] the effective trusted host list
+    def reset_trusted_hosts!
+      @trusted_hosts = equal?(Transloadit::Request) ? DEFAULT_TRUSTED_HOSTS : nil
+      trusted_hosts
+    end
+
+    # Checks whether a hostname and port match the configured (or supplied) trusted hosts.
+    #
+    # @param [String] host hostname to check
+    # @param [Integer] port TCP port (defaults to 443)
+    # @param [Enumerable<String>, nil] trusted_hosts optional override list
+    # @return [Boolean]
+    def trusted_host?(host, port: URI::HTTPS::DEFAULT_PORT, trusted_hosts: nil)
+      return false unless _valid_hostname?(host)
+      return false unless port.is_a?(Integer) && (1..65535).cover?(port)
+
+      normalized_host = host.downcase
+      patterns = trusted_hosts.nil? ? self.trusted_hosts : _normalize_trusted_hosts(trusted_hosts)
+      patterns.any? { |pattern| _host_matches_pattern?(normalized_host, port, pattern) }
+    end
+
+    # Parses and validates an API URL. Relative paths resolve against {API_ENDPOINT};
+    # absolute URLs must use HTTPS and a configured trusted host.
+    #
+    # @param [String, URI] url relative API path or absolute HTTPS URL
+    # @param [Enumerable<String>, nil] trusted_hosts optional override list
+    # @param [Boolean] require_absolute when true, reject relative paths
+    # @return [URI] the validated URI
+    # @raise [ArgumentError] if the URL is blank, malformed, non-HTTPS, or untrusted
+    def validate_url(url, trusted_hosts: nil, require_absolute: false)
+      patterns = trusted_hosts.nil? ? nil : _normalize_trusted_hosts(trusted_hosts)
+      parsed = _parse_url(url)
+      raise ArgumentError, "Invalid API URL path" if parsed.path.is_a?(String) && parsed.path.start_with?("//")
+
+      if require_absolute || parsed.scheme || parsed.host || parsed.port || parsed.userinfo || parsed.opaque
+        _validate_absolute_uri!(parsed, trusted_hosts: patterns)
+      else
+        parsed
+      end
+    end
+
+    # Parses and validates an absolute HTTPS API URL against trusted hosts.
+    #
+    # @param [String, URI] url absolute HTTPS URL
+    # @param [Enumerable<String>, nil] trusted_hosts optional override list
+    # @return [URI::HTTPS] the validated URI
+    # @raise [ArgumentError] if the URL is blank, malformed, relative, non-HTTPS, or untrusted
+    def validate_absolute_url(url, trusted_hosts: nil)
+      validate_url(url, trusted_hosts: trusted_hosts, require_absolute: true)
+    end
+
+    private
+
+    def _parse_url(url)
+      raise ArgumentError, "API URL must not be blank" if url.nil?
+
+      raw = if url.is_a?(String)
+        url
+      elsif url.is_a?(URI)
+        url.to_s
+      elsif url.respond_to?(:to_str)
+        url.to_str
+      elsif url.respond_to?(:to_path)
+        url.to_path
+      else
+        raise ArgumentError, "API URL must be a String or URI"
+      end
+      raise ArgumentError, "API URL must be a String or URI" unless raw.is_a?(String)
+      raise ArgumentError, "API URL must not be blank" if raw.empty?
+      raise ArgumentError, "Invalid API URL" unless raw.ascii_only?
+      raise ArgumentError, "Absolute API URLs must use HTTPS" if raw.start_with?("//")
+
+      # URI.parse discards empty userinfo (e.g. "https://@host/path"), so check URI.split first.
+      userinfo = URI.split(raw)[1]
+      raise ArgumentError, "Absolute API URLs must not include userinfo" unless userinfo.nil?
+
+      URI.parse(raw)
+    rescue URI::Error
+      raise ArgumentError, "Invalid API URL"
+    end
+
+    def _validate_absolute_uri!(parsed, trusted_hosts: nil)
+      unless parsed.is_a?(URI::HTTPS) && parsed.scheme == "https"
+        raise ArgumentError, "Absolute API URLs must use HTTPS"
+      end
+      raise ArgumentError, "Invalid API URL" unless parsed.opaque.nil?
+      raise ArgumentError, "Absolute API URLs must not include userinfo" unless parsed.userinfo.nil?
+      raise ArgumentError, "Invalid API host" unless _valid_hostname?(parsed.host)
+      unless parsed.port.is_a?(Integer) && (1..65535).cover?(parsed.port)
+        raise ArgumentError, "Invalid API port"
+      end
+
+      unless trusted_host?(parsed.host, port: parsed.port, trusted_hosts: trusted_hosts)
+        host_label = parsed.host.downcase
+        host_label = "#{host_label}:#{parsed.port}" if parsed.port != parsed.default_port
+        raise ArgumentError, "Untrusted API host: #{host_label}"
+      end
+
+      parsed
+    end
+
+    def _normalize_trusted_hosts(hosts)
+      if !hosts.is_a?(Enumerable) || hosts.is_a?(String) || hosts.is_a?(Hash)
+        raise ArgumentError, "trusted_hosts must be an Enumerable of host patterns"
+      end
+
+      hosts.to_a.map { |entry| _normalize_trusted_host(entry) }.uniq.freeze
+    end
+
+    def _normalize_trusted_host(entry)
+      raise ArgumentError, "Trusted host pattern must be a String" unless entry.is_a?(String)
+      raise ArgumentError, "Invalid trusted host pattern" if entry.empty? || !entry.ascii_only?
+
+      host_part, port_part, extra = entry.split(":", -1)
+      raise ArgumentError, "Invalid trusted host pattern: #{entry.inspect}" unless extra.nil?
+
+      port = nil
+      unless port_part.nil?
+        unless PORT_PATTERN.match?(port_part) && (1..65535).cover?(port_part.to_i)
+          raise ArgumentError, "Invalid trusted host port: #{entry.inspect}"
+        end
+        port = port_part.to_i
+      end
+
+      normalized_host = host_part.downcase
+      if normalized_host.start_with?("*.")
+        base_domain = normalized_host.delete_prefix("*.")
+        labels = base_domain.split(".", -1)
+        unless _valid_hostname?(base_domain) && labels.length >= 2 && labels.last.match?(/[a-z]/)
+          raise ArgumentError, "Invalid trusted host pattern: #{entry.inspect}"
+        end
+        normalized_host = "*.#{base_domain}"
+      elsif !_valid_hostname?(normalized_host)
+        raise ArgumentError, "Invalid trusted host pattern: #{entry.inspect}"
+      end
+
+      (port ? "#{normalized_host}:#{port}" : normalized_host).freeze
+    end
+
+    def _valid_hostname?(host)
+      return false unless host.is_a?(String) && !host.empty? && host.ascii_only?
+      return false if host.length > 253
+
+      host.downcase.split(".", -1).all? { |label| HOSTNAME_LABEL_PATTERN.match?(label) }
+    end
+
+    def _host_matches_pattern?(normalized_host, port, pattern)
+      pattern_host, pattern_port_str = pattern.split(":", 2)
+      pattern_port = pattern_port_str ? pattern_port_str.to_i : URI::HTTPS::DEFAULT_PORT
+      return false unless port == pattern_port
+
+      if pattern_host.start_with?("*.")
+        suffix = pattern_host[1..]
+        normalized_host.end_with?(suffix) && normalized_host.length > suffix.length
+      else
+        normalized_host == pattern_host
+      end
+    end
+
+    def _freeze_uri(uri)
+      [uri.scheme, uri.user, uri.password, uri.host, uri.path, uri.query, uri.opaque, uri.fragment].each(&:freeze)
+      uri.freeze
+    end
+  end
+
+  # @return [URI] the deep-frozen API endpoint URI for the request
   attr_reader :url
 
   # @return [String] the authentication secret to sign the request with
@@ -34,16 +233,17 @@ class Transloadit::Request
 
   #
   # Prepares a request against an endpoint URL, optionally with an encryption
-  # secret. If only a path is passed, the API will automatically determine the
-  # best server to use. If a full URL is given, the host provided will be
-  # used.
+  # secret. Relative paths resolve against {API_ENDPOINT}. Absolute URLs must
+  # use HTTPS and match {.trusted_hosts} (or the optional +trusted_hosts:+ list).
   #
-  # @param [String] url     the API endpoint
-  # @param [String] secret  an optional secret with which to sign the request
+  # @param [String, URI] url the API path or absolute HTTPS endpoint
+  # @param [String, nil] secret an optional secret with which to sign the request
+  # @param [Enumerable<String>, nil] trusted_hosts optional per-request trusted host list
   # @param [Numeric, nil] timeout an optional per-request timeout bound in seconds
   #
-  def initialize(url, secret = nil, timeout: nil)
-    self.url = URI.parse(url.to_s)
+  def initialize(url, secret = nil, trusted_hosts: nil, timeout: nil)
+    @trusted_hosts = trusted_hosts.nil? ? nil : self.class.send(:_normalize_trusted_hosts, trusted_hosts)
+    self.url = url
     self.secret = secret
     @timeout = _validate_timeout(timeout)
   end
@@ -55,10 +255,10 @@ class Transloadit::Request
   # @param  [Hash] params additional query parameters
   # @return [Transloadit::Response] the response
   #
-  def get(params = {})
+  def get(params = {}, &remaining_time)
     request! do
-      api.get(url.path + to_query(params), nil, API_HEADERS) do |request|
-        _apply_request_timeout(request)
+      api.get(@url.path + to_query(params), nil, API_HEADERS) do |request|
+        _apply_request_timeout(request, &remaining_time)
       end
     end
   end
@@ -72,7 +272,7 @@ class Transloadit::Request
   #
   def delete(payload = {})
     request! do
-      api.delete(url.path) do |request|
+      api.delete(@url.path) do |request|
         request.headers.update(API_HEADERS)
         request.body = to_payload(payload)
         _apply_request_timeout(request)
@@ -89,7 +289,7 @@ class Transloadit::Request
   #
   def post(payload = {})
     request! do
-      api.post(url.path, to_payload(payload), API_HEADERS) do |request|
+      api.post(@url.path, to_payload(payload), API_HEADERS) do |request|
         _apply_request_timeout(request)
       end
     end
@@ -104,7 +304,7 @@ class Transloadit::Request
   #
   def put(payload = {})
     request! do
-      api.put(url.path, to_payload(payload), API_HEADERS) do |request|
+      api.put(@url.path, to_payload(payload), API_HEADERS) do |request|
         _apply_request_timeout(request)
       end
     end
@@ -114,7 +314,7 @@ class Transloadit::Request
   # @return [String] a human-readable version of the prepared Request
   #
   def inspect
-    url.to_s.inspect
+    @url.to_s.inspect
   end
 
   #
@@ -130,19 +330,25 @@ class Transloadit::Request
 
   protected
 
-  attr_writer :url
+  def url=(value)
+    @url = self.class.send(:_freeze_uri, self.class.validate_url(value, trusted_hosts: @trusted_hosts))
+    @api = nil
+  end
 
   #
   # Retrieves the current API endpoint. If the URL of the request contains a
-  # hostname, then the hostname is used as the base endpoint of the API.
+  # hostname, then the validated HTTPS origin is used as the base endpoint.
   # Otherwise uses the class-level API base.
   #
   # @return [Faraday::Connection] the API endpoint for this instance
   #
   def api
-    @api ||= case url.host
-    when String then connection_for("#{url.scheme}://#{url.host}")
-    else connection_for("#{API_ENDPOINT.scheme}://#{API_ENDPOINT.host}")
+    @api ||= if @url.host
+      base = "#{@url.scheme}://#{@url.host.downcase}"
+      base = "#{base}:#{@url.port}" if @url.port && @url.port != @url.default_port
+      connection_for(base)
+    else
+      connection_for("#{API_ENDPOINT.scheme}://#{API_ENDPOINT.host}")
     end
   end
 
@@ -268,24 +474,18 @@ class Transloadit::Request
   def _apply_request_timeout(request)
     return if timeout.nil?
 
-    fallback = request.options.timeout
-    request.options.timeout = _cap_timeout(fallback, timeout, nil)
-    request.options.open_timeout = _cap_timeout(request.options.open_timeout || fallback, timeout, :open_timeout)
-    request.options.read_timeout = _cap_timeout(request.options.read_timeout || fallback, timeout, :read_timeout)
-    request.options.write_timeout = _cap_timeout(request.options.write_timeout || fallback, timeout, :write_timeout)
-  end
+    options = request.options
+    fallback = options.timeout
+    net_http = defined?(Faraday::Adapter::NetHttp) && api.builder.adapter.klass == Faraday::Adapter::NetHttp
+    defaults = Net::HTTP.default_configuration if net_http && Net::HTTP.respond_to?(:default_configuration)
 
-  def _cap_timeout(existing, limit, phase)
-    return [existing, limit].min if existing
-
-    if phase && defined?(Net::HTTP) && Net::HTTP.respond_to?(:default_configuration)
-      config = Net::HTTP.default_configuration
-      if config.is_a?(Hash) && config.key?(phase)
-        configured = config[phase]
-        return configured ? [configured, limit].min : limit
-      end
+    # URL validation and connection setup also consume the polling budget.
+    limit = block_given? ? [timeout, yield].min : timeout
+    options.timeout = [fallback, limit].compact.min
+    %i[open_timeout read_timeout write_timeout].each do |phase|
+      existing = options[phase] || fallback
+      existing ||= (defaults || {}).fetch(phase, DEFAULT_TRANSPORT_TIMEOUT) if net_http
+      options[phase] = [existing, limit].compact.min
     end
-
-    limit if limit < DEFAULT_TRANSPORT_TIMEOUT
   end
 end

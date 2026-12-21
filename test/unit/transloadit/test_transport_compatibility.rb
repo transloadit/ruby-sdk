@@ -7,9 +7,12 @@ describe "Faraday transport compatibility" do
 
   before do
     WebMock.reset!
+    @original_trusted_hosts = Transloadit::Request.trusted_hosts
+    Transloadit::Request.trusted_hosts = @original_trusted_hosts + ["api2.example.test"]
   end
 
   after do
+    Transloadit::Request.trusted_hosts = @original_trusted_hosts if @original_trusted_hosts
     WebMock.reset!
   end
 
@@ -278,12 +281,10 @@ describe "Faraday transport compatibility" do
     _(captured[:write_timeout]).must_equal 1.0
   end
 
-  it "does not raise unset adapter default timeouts when request timeout exceeds 60 seconds" do
-    endpoint = "https://api2.example.test/assemblies/assembly-id"
+  it "bounds long requests on other adapters independently of Net::HTTP defaults" do
     captured = nil
-    request = Transloadit::Request.new(endpoint, timeout: 599.0)
-    test_connection = Faraday.new(url: "https://api2.example.test") do |connection|
-      connection.adapter :test do |stub|
+    connection = Faraday.new(url: "https://api2.example.test") do |conn|
+      conn.adapter :test do |stub|
         stub.get("/assemblies/assembly-id") do |env|
           captured = env.request.to_h
           [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
@@ -291,60 +292,39 @@ describe "Faraday transport compatibility" do
       end
     end
 
-    with_singleton_method(request, :connection_for, proc { |_base_url| test_connection }) do
-      request.get
+    request = Transloadit::Request.new("https://api2.example.test/assemblies/assembly-id", timeout: 90)
+    with_singleton_method(Net::HTTP, :default_configuration, proc { {open_timeout: 2} }) do
+      with_singleton_method(request, :connection_for, proc { |_base_url| connection }) { request.get }
     end
 
-    assert_nil captured[:timeout]
-    assert_nil captured[:open_timeout]
-    assert_nil captured[:read_timeout]
-    assert_nil captured[:write_timeout]
+    _(captured.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)).must_equal [90, 90, 90, 90]
+  end
+
+  def net_http_timeouts(timeout)
+    endpoint = "https://api2.example.test/assemblies/assembly-id"
+    stub_request(:get, endpoint).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
+    captured = nil
+    connection = Faraday.new(url: "https://api2.example.test") do |conn|
+      conn.adapter :net_http do |http|
+        captured = [http.open_timeout, http.read_timeout, http.write_timeout]
+      end
+    end
+    request = Transloadit::Request.new(endpoint, timeout: timeout)
+    with_singleton_method(request, :connection_for, proc { |_base_url| connection }) { request.get }
+    captured
+  end
+
+  it "keeps Net::HTTP's default phase timeouts for long requests" do
+    _(net_http_timeouts(599)).must_equal [60, 60, 60]
   end
 
   it "respects Net::HTTP.default_configuration when capping per-request timeouts" do
     skip "Net::HTTP.default_configuration unavailable" unless Net::HTTP.respond_to?(:default_configuration)
 
-    original_config = Net::HTTP.default_configuration
-    Net::HTTP.default_configuration = {open_timeout: 2, read_timeout: 120}
-    endpoint = "https://api2.example.test/assemblies/assembly-id"
-
-    captured_short = nil
-    short_request = Transloadit::Request.new(endpoint, timeout: 10.0)
-    short_conn = Faraday.new(url: "https://api2.example.test") do |connection|
-      connection.adapter :test do |stub|
-        stub.get("/assemblies/assembly-id") do |env|
-          captured_short = env.request.to_h
-          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
-        end
-      end
+    with_singleton_method(Net::HTTP, :default_configuration, proc { {open_timeout: 2, read_timeout: 120} }) do
+      _(net_http_timeouts(10)).must_equal [2, 10, 10]
+      _(net_http_timeouts(90)).must_equal [2, 90, 60]
     end
-    with_singleton_method(short_request, :connection_for, proc { |_base_url| short_conn }) do
-      short_request.get
-    end
-
-    _(captured_short[:open_timeout]).must_equal 2
-    _(captured_short[:read_timeout]).must_equal 10.0
-    _(captured_short[:write_timeout]).must_equal 10.0
-
-    captured_long = nil
-    long_request = Transloadit::Request.new(endpoint, timeout: 90.0)
-    long_conn = Faraday.new(url: "https://api2.example.test") do |connection|
-      connection.adapter :test do |stub|
-        stub.get("/assemblies/assembly-id") do |env|
-          captured_long = env.request.to_h
-          [200, {}, '{"ok":"ASSEMBLY_COMPLETED"}']
-        end
-      end
-    end
-    with_singleton_method(long_request, :connection_for, proc { |_base_url| long_conn }) do
-      long_request.get
-    end
-
-    _(captured_long[:open_timeout]).must_equal 2
-    _(captured_long[:read_timeout]).must_equal 90.0
-    assert_nil captured_long[:write_timeout]
-  ensure
-    Net::HTTP.default_configuration = original_config if Net::HTTP.respond_to?(:default_configuration=)
   end
 
   it "rejects invalid per-request timeout values" do

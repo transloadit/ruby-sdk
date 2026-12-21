@@ -385,45 +385,13 @@ describe Transloadit::Response do
       assert_raises(ArgumentError) { response.reload! }
     end
 
-    it "must reject invalid or non-HTTPS status URLs before reloading or canceling" do
-      WebMock.reset!
-      [
-        nil,
-        "",
-        123,
-        "/assemblies/abc",
-        "http://api2.jane.transloadit.com/assemblies/abc",
-        "https://@api2.jane.transloadit.com/assemblies/abc",
-        "https://user:pass@api2.jane.transloadit.com/assemblies/abc",
-        "https://",
-        "https://api2.jane.transloadit.com//assemblies/abc",
-        "https://api2.jane.transloadit.com:8443/assemblies/abc",
-        "https://api2.jane.transloadit.com/assemblies/abc?revision=2",
-        "https://api2.jane.transloadit.com/assemblies/abc#frag",
-        "https://api2.transloadit.com/",
-        "https://api2.transloadit.com/assemblies",
-        "https://api2.transloadit.com/assemblies/",
-        "https://api2.transloadit.com/assemblies/..",
-        "https://api2.transloadit.com/templates/abc"
-      ].each do |bad_url|
-        response = Transloadit::Response.new(
-          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: bad_url),
-          headers: {}, status: 200
-        ).extend!(Transloadit::Response::Assembly)
-
-        assert_nil response.assembly_ssl_url
-        assert_raises(ArgumentError) { response.reload! }
-        assert_raises(ArgumentError) { response.cancel! }
-      end
-      WebMock.assert_not_requested(:any, /.*/)
-    ensure
-      WebMock.reset!
-    end
-
     it "must preserve the original validated status URL even if a replacement sends a different or invalid URL" do
       WebMock.reset!
+      original_hosts = Transloadit::Request.trusted_hosts
+      Transloadit::Request.trusted_hosts = original_hosts + ["api2.example.test:8443"]
+      custom_url = "https://api2.example.test:8443/assemblies/abc"
       response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: custom_url),
         headers: {}, status: 200
       ).extend!(Transloadit::Response::Assembly)
 
@@ -432,16 +400,17 @@ describe Transloadit::Response do
         headers: {}, status: 429
       ))
 
-      _(response.assembly_ssl_url).must_equal request_uri
+      _(response.assembly_ssl_url).must_equal custom_url
       _(response.assembly_ssl_url.frozen?).must_equal true
 
-      WebMock.stub_request(:get, request_uri).to_return(
+      WebMock.stub_request(:get, custom_url).to_return(
         status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'
       )
       response.reload!
       _(response.completed?).must_equal true
-      WebMock.assert_requested(:get, request_uri, times: 1)
+      WebMock.assert_requested(:get, custom_url, times: 1)
     ensure
+      Transloadit::Request.trusted_hosts = original_hosts if original_hosts
       WebMock.reset!
     end
 
@@ -564,11 +533,15 @@ describe Transloadit::Response do
       now = 100.0
       delays = []
       request_timeouts = []
-      original_request_new = Transloadit::Request.method(:new)
-
-      WebMock.stub_request(:get, request_uri).to_return do
-        now += 1.2 # simulate slow HTTP response taking 1.2s
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'}
+      connection = Faraday.new(url: request_uri) do |conn|
+        conn.options.open_timeout = 0.5
+        conn.adapter :test do |stub|
+          stub.get(URI(request_uri).path) do |env|
+            request_timeouts << env.request.to_h.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)
+            now += 0.75
+            [200, {}, '{"ok":"ASSEMBLY_EXECUTING"}']
+          end
+        end
       end
 
       with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
@@ -576,9 +549,9 @@ describe Transloadit::Response do
           delays << delay
           now += delay
         }) do
-          with_singleton_method(Transloadit::Request, :new, proc { |*args, **kwargs|
-            request_timeouts << kwargs[:timeout]
-            original_request_new.call(*args, **kwargs)
+          with_singleton_method(Faraday, :new, proc { |**_options|
+            now += 0.25
+            connection
           }) do
             error = assert_raises(Transloadit::Exception::ReloadTimeout) do
               @response.reload_until_finished!(timeout: 5.0, interval: 1.0, max_interval: 8.0)
@@ -592,14 +565,36 @@ describe Transloadit::Response do
         end
       end
 
-      # t=100.0: sleep 1.0 -> 101.0, reload(timeout: 4.0) takes 1.2s -> 102.2
-      # t=102.2: sleep 1.5 -> 103.7, reload(timeout: 1.3) takes 1.2s -> 104.9
-      # t=104.9: remaining=0.1 <= delay=2.25 -> raise ReloadTimeout without overshooting deadline
+      # Each request spends 0.25s on setup and 0.75s in the adapter.
       _(delays).must_equal [1.0, 1.5]
-      _(request_timeouts.length).must_equal 2
-      assert_in_delta 4.0, request_timeouts[0], 0.0001
-      assert_in_delta 1.3, request_timeouts[1], 0.0001
+      _(request_timeouts).must_equal [[3.75, 0.5, 3.75, 3.75], [1.25, 0.5, 1.25, 1.25]]
       _(now).must_be :<=, 105.0
+    ensure
+      WebMock.reset!
+    end
+
+    it "must skip dispatch when connection setup consumes the remaining deadline" do
+      WebMock.reset!
+      now = 0.0
+      connection = Faraday.new(url: request_uri)
+      WebMock.stub_request(:get, request_uri).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
+
+      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
+        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
+          with_singleton_method(Faraday, :new, proc { |**_options|
+            now += 4
+            connection
+          }) do
+            error = assert_raises(Transloadit::Exception::ReloadTimeout) do
+              @response.reload_until_finished!(timeout: 5)
+            end
+            _(error.timeout).must_equal 5
+            _(error.response).must_be_same_as @response
+          end
+        end
+      end
+
+      WebMock.assert_not_requested(:any, /.*/)
     ensure
       WebMock.reset!
     end
@@ -660,6 +655,20 @@ describe Transloadit::Response do
       end
 
       _(delays).must_equal [1.0]
+    ensure
+      WebMock.reset!
+    end
+
+    it "must propagate a transport timeout before the polling deadline" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_raise(Net::ReadTimeout.new("execution expired"))
+
+      with_singleton_method(Process, :clock_gettime, proc { |_clock| 0.0 }) do
+        with_singleton_method(@response, :sleep, proc { |_delay| }) do
+          assert_raises(Transloadit::Exception::RequestFailed) { @response.reload_until_finished!(timeout: 5) }
+        end
+      end
+      WebMock.assert_requested(:get, request_uri, times: 1)
     ensure
       WebMock.reset!
     end
@@ -807,53 +816,24 @@ describe Transloadit::Response do
       _(malformed.completed?).must_equal true
     end
 
-    it "must detect status rate limits, retryIn, and completion when MultiJson symbolizes keys" do
+    it "must raise InvalidResponse on the first poll without an Assembly status" do
       WebMock.reset!
-      adapter = MultiJson.adapter
-      original_defaults = adapter.default_load_options
-      original_options = adapter.load_options
-      adapter.defaults(:load, symbolize_keys: true)
-      adapter.load_options = nil
-
-      response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-        headers: {}, status: 200
-      ).extend!(Transloadit::Response::Assembly)
-
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":6}}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
-        _(response.reload_until_finished!(tries: 3)).must_be_same_as response
-      end
-
-      _(delays).must_equal [1.0, 6]
-      _(response.completed?).must_equal true
-      _(response.finished?).must_equal true
-    ensure
-      adapter.defaults(:load, original_defaults)
-      adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
-      WebMock.reset!
-    end
-
-    it "must raise InvalidResponse immediately when polling receives a non-object JSON payload" do
-      WebMock.reset!
-      ["null", "false", "[]", '"ok"'].each do |non_object_body|
+      [
+        [200, "null"], [200, "false"], [200, "[]"], [200, '"ok"'], [200, "{}"],
+        [503, '{"message":"temporarily unavailable"}']
+      ].each do |status, payload|
         response = Transloadit::Response.new(
           body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
           headers: {}, status: 200
         ).extend!(Transloadit::Response::Assembly)
-        WebMock.stub_request(:get, request_uri).to_return(status: 200, body: non_object_body)
+        WebMock.stub_request(:get, request_uri).to_return(status: status, body: payload)
 
         with_singleton_method(response, :sleep, proc { |_delay| }) do
           error = assert_raises(Transloadit::Exception::InvalidResponse) do
             response.reload_until_finished!(tries: 5)
           end
-          _(error.status).must_equal 200
-          _(error.raw_body).must_equal non_object_body
+          _(error.status).must_equal status
+          _(error.raw_body).must_equal payload
         end
 
         WebMock.assert_requested(:get, request_uri, times: 1)
@@ -863,89 +843,84 @@ describe Transloadit::Response do
       WebMock.reset!
     end
 
-    it "must preserve Assembly status, retryIn, and URL lookups with custom MultiJson object_class" do
-      WebMock.reset!
-      custom_object_class = Class.new do
-        def initialize
-          @table = {}
-        end
-
-        def [](key)
-          @table[key.to_s]
-        end
-
-        def []=(key, value)
-          @table[key.to_s] = value
-        end
-      end
-      adapter = MultiJson.adapter
-      original_defaults = adapter.default_load_options
-      original_options = adapter.load_options
-      adapter.defaults(:load, object_class: custom_object_class)
-      adapter.load_options = nil
-
-      response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-        headers: {}, status: 200
-      ).extend!(Transloadit::Response::Assembly)
-
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":4}}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
-        _(response.reload_until_finished!(tries: 3)).must_be_same_as response
+    string_only_mapping = Class.new do
+      def initialize
+        @table = {}
       end
 
-      _(delays).must_equal [1.0, 4]
-      _(response.assembly_ssl_url).must_equal request_uri
-      _(response.completed?).must_equal true
-      _(response.finished?).must_equal true
-    ensure
-      adapter.defaults(:load, original_defaults)
-      adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
-      WebMock.reset!
+      def [](key)
+        raise TypeError, "expected String key" unless key.is_a?(String)
+
+        @table[key]
+      end
+
+      def []=(key, value)
+        @table[key] = value
+      end
+    end
+    string_only_hash = Class.new(Hash) do
+      def [](key)
+        raise TypeError, "expected String key" unless key.is_a?(String)
+
+        super
+      end
     end
 
-    it "must support string-only custom MultiJson mappings without raising TypeError on missing fields" do
-      WebMock.reset!
-      string_only_mapping = Class.new do
-        def initialize
-          @table = {}
-        end
+    {
+      "symbolized keys" => {symbolize_keys: true},
+      "a string-only mapping" => {object_class: string_only_mapping},
+      "a string-only Hash" => {object_class: string_only_hash},
+      "a Struct without retryIn" => {object_class: Struct.new(:ok, :error, :info, :message, :assembly_ssl_url)}
+    }.each do |shape, options|
+      it "must poll, retry and validate status with #{shape}" do
+        WebMock.reset!
+        adapter = MultiJson.adapter
+        original_defaults = adapter.default_load_options
+        original_options = adapter.load_options
+        adapter.defaults(:load, options)
+        adapter.load_options = nil
 
-        def [](key)
-          raise TypeError, "expected String key" unless key.is_a?(String)
+        response = Transloadit::Response.new(
+          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+          headers: {}, status: 200
+        ).extend!(Transloadit::Response::Assembly)
 
-          @table[key]
+        _(response.rate_limit?).must_equal false
+        _(response.status_rate_limit?).must_equal false
+        _(response.error?).must_equal false
+        _(response.finished?).must_equal false
+        info = response.body.is_a?(Struct) ? {} : {retryIn: 4}
+        WebMock.stub_request(:get, request_uri).to_return(
+          {status: 429, headers: {"Retry-After" => "6"},
+           body: MultiJson.dump(error: "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED", info: info)},
+          {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+        )
+        delays = []
+        with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
+          _(response.reload_until_finished!(tries: 2)).must_be_same_as response
         end
+        _(delays).must_equal [1.0, info.fetch(:retryIn, 6)]
+        _(response.assembly_ssl_url).must_equal request_uri
+        _(response.completed?).must_equal true
+        _(response.finished?).must_equal true
 
-        def []=(key, value)
-          @table[key] = value
-        end
+        response.replace(Transloadit::Response.new(body: '{"message":"unavailable"}', headers: {}, status: 503))
+        error = assert_raises(Transloadit::Exception::InvalidResponse) { response.reload_until_finished!(tries: 0) }
+        _(error.status).must_equal 503
+      ensure
+        adapter.defaults(:load, original_defaults)
+        adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
+        WebMock.reset!
       end
-      adapter = MultiJson.adapter
-      original_defaults = adapter.default_load_options
-      original_options = adapter.load_options
-      adapter.defaults(:load, object_class: string_only_mapping)
-      adapter.load_options = nil
+    end
 
-      response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-        headers: {}, status: 200
-      ).extend!(Transloadit::Response::Assembly)
-
-      _(response.rate_limit?).must_equal false
-      _(response.status_rate_limit?).must_equal false
-      _(response.error?).must_equal false
-      _(response.finished?).must_equal false
-      _(response.assembly_ssl_url).must_equal request_uri
-    ensure
-      adapter.defaults(:load, original_defaults)
-      adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
-      WebMock.reset!
+    it "must propagate unrelated lookup errors from custom mappings" do
+      [NameError, TypeError].each do |failure|
+        info = Object.new
+        info.define_singleton_method(:[]) { |_key| raise failure, "mapping failed" }
+        @response.body["info"] = info
+        assert_raises(failure) { @response.wait_time }
+      end
     end
 
     it "must start the monotonic deadline before initial lazy JSON parsing in finished?" do
@@ -972,6 +947,101 @@ describe Transloadit::Response do
 
       WebMock.assert_not_requested(:any, /.*/)
     ensure
+      WebMock.reset!
+    end
+
+    it "must reject untrusted, HTTP, relative, and malformed assembly_ssl_url on reload! and cancel!" do
+      WebMock.reset!
+      client = Transloadit.new(key: "workspace-key", secret: "workspace-secret")
+      bad_urls = [
+        nil,
+        "",
+        123,
+        "/assemblies/123",
+        "assemblies/123",
+        "//api2.transloadit.com/assemblies/123",
+        "https:///assemblies/123",
+        "http://api2-jane.transloadit.com/assemblies/123",
+        "https://evil.example/assemblies/123",
+        "https://transloadit.com/assemblies/123",
+        "https://not-transloadit.com/assemblies/123",
+        "https://api2.transloadit.com.evil.example/assemblies/123",
+        "https://api2.transloadit.dev/assemblies/123",
+        "https://user:pass@api2-jane.transloadit.com/assemblies/123",
+        "https://@api2-jane.transloadit.com/assemblies/123",
+        "https://:@api2-jane.transloadit.com/assemblies/123",
+        "https://api2-jane.transloadit.com//assemblies/123",
+        "https://",
+        "https://api2.jane.transloadit.com:8443/assemblies/abc",
+        "https://api2.jane.transloadit.com/assemblies/abc?revision=2",
+        "https://api2.jane.transloadit.com/assemblies/abc#frag",
+        "https://api2.transloadit.com/",
+        "https://api2.transloadit.com/assemblies",
+        "https://api2.transloadit.com/assemblies/",
+        "https://api2.transloadit.com/assemblies/..",
+        "https://api2.transloadit.com/assemblies/abc/def",
+        "https://api2.transloadit.com/assemblies/abc%2Fdef",
+        "https://api2.transloadit.com/templates/abc",
+        "mailto:hello",
+        "not a valid url ://"
+      ]
+
+      bad_urls.each do |bad_url|
+        payload = MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: bad_url)
+        unsigned = Transloadit::Response.new(body: payload, headers: {}, status: 200)
+          .extend!(Transloadit::Response::Assembly)
+        signed = Transloadit::Response.new(body: payload, headers: {}, status: 200)
+          .extend!(Transloadit::Response::Assembly)
+        signed.transloadit = client
+
+        assert_nil unsigned.assembly_ssl_url, bad_url.inspect
+        assert_raises(ArgumentError, "Expected reload! to reject #{bad_url.inspect}") { unsigned.reload! }
+        assert_raises(ArgumentError, "Expected unsigned cancel! to reject #{bad_url.inspect}") { unsigned.cancel! }
+        assert_raises(ArgumentError, "Expected signed cancel! to reject #{bad_url.inspect}") { signed.cancel! }
+      end
+
+      WebMock.assert_not_requested(:any, /.*/)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must follow configured trusted hosts for reload! and cancel! and not follow redirects" do
+      WebMock.reset!
+      original_hosts = Transloadit::Request.trusted_hosts
+      dev_url = "https://api2-jane.eu-west-1.transloadit.dev/assemblies/123"
+      redirect_url = "https://evil.example/assemblies/123"
+      Transloadit::Request.trusted_hosts = original_hosts + ["*.transloadit.dev"]
+
+      WebMock.stub_request(:get, dev_url).to_return(
+        status: 302,
+        headers: {"Location" => redirect_url},
+        body: '{"ok":"ASSEMBLY_EXECUTING"}'
+      )
+      WebMock.stub_request(:delete, dev_url).to_return(
+        status: 200,
+        body: '{"ok":"ASSEMBLY_CANCELED"}'
+      )
+
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: dev_url),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+
+      response.reload!
+      _(response.status).must_equal 302
+      _(response.headers[:location]).must_equal redirect_url
+      WebMock.assert_not_requested(:get, redirect_url)
+
+      response.cancel!
+      _(response.canceled?).must_equal true
+      WebMock.assert_requested(:delete, dev_url)
+
+      Transloadit::Request.trusted_hosts = original_hosts
+      assert_nil response.assembly_ssl_url
+      assert_raises(ArgumentError) { response.reload! }
+      assert_raises(ArgumentError) { response.cancel! }
+    ensure
+      Transloadit::Request.trusted_hosts = original_hosts if original_hosts
       WebMock.reset!
     end
   end

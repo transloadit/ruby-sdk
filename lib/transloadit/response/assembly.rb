@@ -1,15 +1,13 @@
 require "transloadit"
 require "securerandom"
 require "timeout"
-require "uri"
 
 module Transloadit::Response::Assembly
   # @return [Transloadit, nil] the client used to authenticate Assembly actions
   attr_accessor :transloadit
 
-  def reload!(timeout: nil)
-    url = _validated_status_url
-    replace Transloadit::Request.new(url, timeout: timeout).get
+  def reload!(timeout: nil, &remaining_time)
+    replace Transloadit::Request.new(_validated_status_url, timeout: timeout).get(&remaining_time)
   end
 
   def cancel!
@@ -67,7 +65,7 @@ module Transloadit::Response::Assembly
   # Retry-After header, else 0.
   def wait_time
     info = _field("info")
-    retry_in = _lookup_key(info, "retryIn")
+    retry_in = _lookup_key(info, "retryIn") if _mapping?(info)
     return retry_in if _finite_real?(retry_in) && retry_in >= 0
 
     retry_after = headers[:retry_after].to_s.strip
@@ -76,7 +74,7 @@ module Transloadit::Response::Assembly
 
   def replace(other)
     begin
-      _remember_status_url
+      assembly_ssl_url unless @assembly_ssl_url
     rescue Transloadit::Exception::InvalidResponse
       # Ignore malformed previous body so replacement can still succeed.
     end
@@ -86,7 +84,10 @@ module Transloadit::Response::Assembly
   # Status rate-limit responses omit this URL, so retain a validated HTTPS URL
   # across reloads and response replacements.
   def assembly_ssl_url
-    _remember_status_url
+    url = @assembly_ssl_url || _field("assembly_ssl_url")
+    return unless _valid_status_url?(url)
+
+    @assembly_ssl_url ||= url.dup.freeze
   end
 
   DEFAULT_RELOAD_TRIES = 600
@@ -106,10 +107,11 @@ module Transloadit::Response::Assembly
   # @return [Transloadit::Response] self once finished
   # @raise [Transloadit::Exception::ReloadLimitReached] when :tries is exhausted
   # @raise [Transloadit::Exception::ReloadTimeout] when :timeout is exceeded
+  # @raise [Transloadit::Exception::InvalidResponse] when an Assembly status is missing
   def reload_until_finished!(options = {})
     tries, timeout, interval, max_interval = _parse_reload_options(options)
     deadline = timeout ? _monotonic_time + timeout : nil
-    return self if finished?
+    return self if _poll_finished?
 
     current_interval = interval
     attempts = 0
@@ -122,10 +124,8 @@ module Transloadit::Response::Assembly
       delay = status_rate_limit? ? [current_interval, wait_time].max : current_interval
 
       if deadline
-        remaining = _remaining_time(deadline)
-        if remaining <= 0
-          raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout)
-        elsif delay >= remaining
+        remaining = _remaining_time!(deadline, timeout)
+        if delay >= remaining
           raise Transloadit::Exception::ReloadTimeout.new(
             "reload_until_finished! cannot wait #{delay} seconds for the next poll within the remaining #{remaining.round(3)} seconds of the #{timeout}-second timeout. This is not a rate limit and you may continue to poll for updates.",
             response: self,
@@ -136,22 +136,11 @@ module Transloadit::Response::Assembly
 
       sleep(delay)
 
-      if deadline
-        remaining = _remaining_time(deadline)
-        if remaining <= 0
-          raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout)
-        end
-        _reload_with_deadline!(remaining, deadline, timeout)
-      else
-        reload!
-      end
+      deadline ? _reload_with_deadline!(deadline, timeout) : reload!
 
       attempts += 1
-      return self if finished?
-
-      if deadline && _remaining_time(deadline) <= 0
-        raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout)
-      end
+      return self if _poll_finished?
+      _remaining_time!(deadline, timeout) if deadline
 
       factor = status_rate_limit? ? THROTTLE_BACKOFF_FACTOR : NORMAL_BACKOFF_FACTOR
       current_interval = [current_interval * factor, max_interval].min
@@ -160,15 +149,19 @@ module Transloadit::Response::Assembly
 
   private
 
-  def _assembly_body
-    parsed = body
-    return parsed if _mapping?(parsed)
+  def _poll_finished?
+    if _field("ok").nil? && _field("error").nil?
+      raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
+    end
 
-    raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
+    finished?
   end
 
   def _field(name)
-    _lookup_key(_assembly_body, name)
+    parsed = body
+    return _lookup_key(parsed, name) if _mapping?(parsed)
+
+    raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
   end
 
   def _mapping?(object)
@@ -182,28 +175,17 @@ module Transloadit::Response::Assembly
   end
 
   def _lookup_key(object, name)
-    return nil unless _mapping?(object)
+    return nil if object.is_a?(Struct) && !object.members.include?(name.to_sym)
 
-    key = name.to_s
-    if object.is_a?(Hash)
-      object.key?(key) ? object[key] : object[key.to_sym]
-    else
-      value = object[key]
-      return value unless value.nil?
+    value = object[name]
+    return value unless value.nil?
 
-      begin
-        object[key.to_sym]
-      rescue TypeError, NoMethodError
-        nil
-      end
+    begin
+      object[name.to_sym]
+    rescue TypeError
+      # Some MultiJson object classes only accept string keys.
+      nil
     end
-  end
-
-  def _remember_status_url
-    return @assembly_ssl_url if @assembly_ssl_url
-
-    url = _field("assembly_ssl_url")
-    @assembly_ssl_url = url.dup.freeze if _valid_status_url?(url)
   end
 
   def _validated_status_url
@@ -216,18 +198,11 @@ module Transloadit::Response::Assembly
   end
 
   def _valid_status_url?(url)
-    return false unless url.is_a?(String) && !url.empty? && url.ascii_only?
+    return false unless url.is_a?(String)
 
-    uri = URI.parse(url)
-    _, userinfo, host = URI.split(url)
-    uri.is_a?(URI::HTTPS) &&
-      !host.to_s.empty? &&
-      userinfo.nil? &&
-      uri.port == URI::HTTPS::DEFAULT_PORT &&
-      uri.query.nil? &&
-      uri.fragment.nil? &&
-      uri.path.match?(%r{\A/assemblies/(?!\.{1,2}\z)[^/%]+\z})
-  rescue URI::Error
+    uri = Transloadit::Request.validate_absolute_url(url)
+    uri.query.nil? && uri.fragment.nil? && uri.path.match?(%r{\A/assemblies/(?!\.{1,2}\z)[^/%]+\z})
+  rescue ArgumentError
     false
   end
 
@@ -246,32 +221,18 @@ module Transloadit::Response::Assembly
       raise ArgumentError, "tries must be a non-negative integer"
     end
 
-    raw_interval = options[:interval]
-    raw_max_interval = options[:max_interval]
-
-    if !raw_interval.nil? && !(_finite_real?(raw_interval) && raw_interval > 0)
+    interval = options[:interval]
+    max_interval = options[:max_interval]
+    if !interval.nil? && !(_finite_real?(interval) && interval > 0)
       raise ArgumentError, "interval must be a positive number"
     end
-    if !raw_max_interval.nil? && !(_finite_real?(raw_max_interval) && raw_max_interval > 0)
+    if !max_interval.nil? && !(_finite_real?(max_interval) && max_interval > 0)
       raise ArgumentError, "max_interval must be a positive number"
     end
 
-    if raw_interval && raw_max_interval
-      if raw_max_interval < raw_interval
-        raise ArgumentError, "max_interval must be greater than or equal to interval"
-      end
-      interval = raw_interval
-      max_interval = raw_max_interval
-    elsif raw_interval
-      interval = raw_interval
-      max_interval = [DEFAULT_RELOAD_MAX_INTERVAL, interval].max
-    elsif raw_max_interval
-      max_interval = raw_max_interval
-      interval = [DEFAULT_RELOAD_INTERVAL, max_interval].min
-    else
-      interval = DEFAULT_RELOAD_INTERVAL
-      max_interval = DEFAULT_RELOAD_MAX_INTERVAL
-    end
+    interval ||= [DEFAULT_RELOAD_INTERVAL, max_interval].compact.min
+    max_interval ||= [DEFAULT_RELOAD_MAX_INTERVAL, interval].max
+    raise ArgumentError, "max_interval must be greater than or equal to interval" if max_interval < interval
 
     [tries, timeout, interval, max_interval]
   end
@@ -284,16 +245,17 @@ module Transloadit::Response::Assembly
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
-  def _remaining_time(deadline)
-    deadline - _monotonic_time
+  def _remaining_time!(deadline, timeout)
+    remaining = deadline - _monotonic_time
+    raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout) if remaining <= 0
+
+    remaining
   end
 
-  def _reload_with_deadline!(remaining, deadline, timeout)
-    reload!(timeout: remaining)
+  def _reload_with_deadline!(deadline, timeout)
+    reload!(timeout: _remaining_time!(deadline, timeout)) { _remaining_time!(deadline, timeout) }
   rescue Transloadit::Exception::RequestFailed => error
-    if _timeout_error?(error) && _remaining_time(deadline) <= 0
-      raise Transloadit::Exception::ReloadTimeout.new(response: self, timeout: timeout)
-    end
+    _remaining_time!(deadline, timeout) if _timeout_error?(error)
     raise
   end
 

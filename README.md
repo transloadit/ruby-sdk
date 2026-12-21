@@ -176,22 +176,22 @@ response.reload_until_finished! timeout: 60, interval: 1, max_interval: 8
 ```
 
 `reload_until_finished!` returns immediately if the Assembly is already finished.
-Otherwise it polls using bounded backoff (defaulting to a 1-second initial `interval:`,
-1.5x growth on normal polls, 2x growth after throttling, and an 8-second `max_interval:`
-cap; pass `max_interval: 1` to keep the legacy 1-second cadence). When `timeout:` is set,
-monotonic time bounds both sleeps and per-request HTTP timeouts to the remaining budget
-(per-phase transport timeouts on Net::HTTP do not impose a single hard wall-clock cap on
-a multi-phase request), and `tries:` is unbounded unless also specified. If the next
-scheduled poll delay or server `info.retryIn` meets or exceeds the remaining `timeout:`
-budget (including `timeout:` less than or equal to `interval:` on an unfinished Assembly),
-`reload_until_finished!` raises `Transloadit::Exception::ReloadTimeout` immediately rather
-than sleeping past the deadline.
+Otherwise the first poll follows a 1-second delay (`interval:`). The delay grows by
+1.5× after a normal poll and 2× after a status rate limit, up to 8 seconds
+(`max_interval:`). Pass `max_interval: 1` to keep the previous 1-second cadence.
 
-Assembly status rate limits are temporary polling errors. `reload_until_finished!`
-keeps polling the retained validated HTTPS status URL and waits at least the server's
-`info.retryIn` seconds (or a numeric `Retry-After` header) before retrying. `cancel!`
-also keeps using the retained status URL. A status rate limit does not make `finished?`
-return `true`; `status_rate_limit?` identifies this response.
+With `timeout:`, the SDK uses a monotonic deadline and only limits the number of
+polls if you also set `tries:`. It raises `Transloadit::Exception::ReloadTimeout`
+if the next delay would reach or exceed the deadline, or if the budget runs out
+before dispatch. Each request's timeouts are capped at the time remaining after
+setup. Shorter transport timeouts still apply. Net::HTTP times each phase
+separately, so a request can finish after the deadline.
+
+A status rate limit (`status_rate_limit?`) leaves `finished?` false. Before retrying,
+the SDK waits at least the server's `info.retryIn` seconds, falling back to a
+numeric `Retry-After` header. This wait can exceed `max_interval:`. Polling stops
+with `Transloadit::Exception::InvalidResponse` if the response lacks both `ok`
+and `error`, even when the body is valid JSON.
 
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).
@@ -600,6 +600,60 @@ transloadit.assembly(:tries => 2).create! open('/PATH/TO/FILE.mpg')
 # Would make no attempt at all. Your request would not be sent.
 transloadit.assembly(:tries => 0).create! open('/PATH/TO/FILE.mpg')
 ```
+
+### 12. Trusted API hosts and custom endpoints
+
+Absolute URLs passed to `Transloadit::Request` or followed from an Assembly
+response's `assembly_ssl_url` (`reload!` and `cancel!`) must use `https://` and
+match a configured trusted host. Relative paths (such as `"/assemblies"`)
+continue to resolve against the default `https://api2.transloadit.com/`
+endpoint, and HTTP redirects are not followed.
+
+By default, `Transloadit::Request.trusted_hosts` is `["*.transloadit.com"]`,
+which covers production API and Assembly status hosts including multi-level
+subdomains such as `api2-jane.transloadit.com` and `api2.jane.transloadit.com`.
+Plain HTTP, lookalike suffixes, the apex domain (`transloadit.com`), embedded
+userinfo, unconfigured non-default ports, and malformed or hostless Assembly
+status URLs raise `ArgumentError` before any network request is made.
+
+**Compatibility note:** Previous v4 releases accepted arbitrary absolute URLs
+(including `http://`) in `Transloadit::Request`. Development domains
+(`*.transloadit.dev`, `*.transloadit.work`) and custom HTTPS endpoints are now
+opt-in and must be configured explicitly:
+
+```ruby
+# Allow Transloadit development domains or a custom HTTPS endpoint globally
+Transloadit::Request.trusted_hosts = Transloadit::Request::DEFAULT_TRUSTED_HOSTS + [
+  "*.transloadit.dev",
+  "*.transloadit.work",
+  "api2.example.test",
+  "api2.example.test:8443"
+]
+
+# Restore the default trusted hosts (for example, in test teardown)
+Transloadit::Request.reset_trusted_hosts!
+
+# Or scope custom trusted hosts to a single Request without changing globals
+Transloadit::Request.new(
+  "https://api2.example.test/assemblies/123",
+  "MY_TRANSLOADIT_SECRET",
+  trusted_hosts: ["api2.example.test"]
+).get
+```
+
+Custom endpoints must use HTTPS and DNS hostnames or IPv4 literals. IPv6
+literals such as `[::1]` are unsupported. Assembly helpers check the global
+`Transloadit::Request.trusted_hosts` list on every use, including for retained
+URLs. A per-request `trusted_hosts:` setting applies only to that request.
+
+An Assembly status URL must have the form `https://<trusted-host>/assemblies/<id>`,
+with a single nonempty ID segment, no percent escapes, query string or fragment,
+and no `.` or `..` ID. A non-default port must be explicitly trusted.
+`response.assembly_ssl_url` retains the first valid URL across reloads and
+replacements, including rate-limit responses that omit it. If no valid URL is
+available, the helper returns `nil` and `reload!` and `cancel!` raise
+`ArgumentError` before sending a request. `response[:assembly_ssl_url]` reads
+the field from the current body.
 
 ## Example
 
