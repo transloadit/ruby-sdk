@@ -1,5 +1,6 @@
 require "test_helper"
 require "multi_json"
+require "pathname"
 require "rbconfig"
 require "tmpdir"
 
@@ -185,6 +186,7 @@ describe Transloadit::Request do
         "https://api2..transloadit.com/assemblies/123",
         "https://api2.transloadit.com./assemblies/123",
         "https://user:pass@api2.transloadit.com/assemblies/123",
+        "https://api2.transloadit.com//assemblies/123",
         "https://api2.transloadit.com\\@evil.example/assemblies",
         "mailto:hello",
         "not a valid url ://"
@@ -292,13 +294,14 @@ describe Transloadit::Request do
       request = Transloadit::Request.new(endpoint)
       returned_url = request.url
       returned_url.scheme = "http"
-      returned_url.host = "evil.example"
+      returned_url.host.replace("evil.example")
+      returned_url.path.replace("/pwned")
 
       _(request.url.to_s).must_equal endpoint
       response = request.get
       _(response["ok"]).must_equal "OK"
       assert_requested(:get, endpoint)
-      assert_not_requested(:get, "http://evil.example/assemblies/123")
+      assert_not_requested(:get, "http://evil.example/pwned")
     end
 
     it "freezes default trusted host strings and materializes lazy enumerables eagerly" do
@@ -333,14 +336,17 @@ describe Transloadit::Request do
       _(subclass.trusted_hosts).must_equal ["api2.example.test"]
     end
 
-    it "accepts Addressable::URI objects and validates them like strings" do
+    it "accepts Addressable::URI and relative Pathname objects and validates them like strings" do
       endpoint = "https://api2.transloadit.com/assemblies/123"
       stub_request(:get, endpoint).to_return(status: 200, body: '{"ok":"OK"}')
+      stub_request(:get, "https://api2.transloadit.com/assemblies").to_return(status: 200, body: '{"ok":"OK"}')
 
       response = Transloadit::Request.new(Addressable::URI.parse(endpoint)).get
       _(response["ok"]).must_equal "OK"
+      _(Transloadit::Request.new(Pathname.new("assemblies")).get["ok"]).must_equal "OK"
       assert_raises(ArgumentError) { Transloadit::Request.new(Addressable::URI.parse("http://api2.transloadit.com/assemblies")) }
       assert_raises(ArgumentError) { Transloadit::Request.new(Addressable::URI.parse("https://evil.example/assemblies")) }
+      assert_raises(ArgumentError) { Transloadit::Request.new(Pathname.new("//evil.example/assemblies")) }
     end
   end
 

@@ -86,6 +86,7 @@ class Transloadit::Request
     def validate_url(url, trusted_hosts: nil, require_absolute: false)
       patterns = trusted_hosts.nil? ? nil : _normalize_trusted_hosts(trusted_hosts)
       parsed = _parse_url(url)
+      raise ArgumentError, "Invalid API URL path" if parsed.path.is_a?(String) && parsed.path.start_with?("//")
 
       if require_absolute || parsed.scheme || parsed.host || parsed.port || parsed.userinfo || parsed.opaque
         _validate_absolute_uri!(parsed, trusted_hosts: patterns)
@@ -115,6 +116,8 @@ class Transloadit::Request
         url.to_s
       elsif url.respond_to?(:to_str)
         url.to_str
+      elsif url.respond_to?(:to_path)
+        url.to_path
       else
         raise ArgumentError, "API URL must be a String or URI"
       end
@@ -224,9 +227,9 @@ class Transloadit::Request
     self.secret = secret
   end
 
-  # @return [URI] a defensive copy of the API endpoint URI for the request
+  # @return [URI] an independent copy of the API endpoint URI for the request
   def url
-    @url.dup
+    URI.parse(@url.to_s)
   end
 
   #
