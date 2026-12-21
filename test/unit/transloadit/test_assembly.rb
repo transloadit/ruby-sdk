@@ -386,7 +386,7 @@ describe Transloadit::Assembly do
 
       assert_requested(:delete, endpoint) do |request|
         fields = URI.decode_www_form(request.body).to_h
-        _(MultiJson.load(fields.fetch("params"))).must_equal "auth" => {"key" => ""}
+        _(JSON.parse(fields.fetch("params"))).must_equal({"auth" => {"key" => ""}})
         _(fields).wont_include "signature"
       end
     end
