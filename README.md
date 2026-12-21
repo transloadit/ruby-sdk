@@ -170,12 +170,27 @@ response.reload!
 response.reload_until_finished! tries: 300 # default is 600
 ```
 
+Assembly status rate limits are temporary polling errors. `reload_until_finished!`
+keeps polling the original status URL and waits at least the server’s `info.retryIn`
+seconds (or a numeric `Retry-After` header) before retrying. `cancel!` also keeps
+using the original status URL. The `tries` limit still applies. A status rate limit does
+not make `finished?` return `true`; `status_rate_limit?` identifies this response.
+
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).
 Methods suffixed by a question mark provide a more readable way of querying
 state (e.g., `assembly.completed?` vs. checking the result of
 `assembly[:ok]`). Methods suffixed by a bang make a live query against the
 Transloadit HTTP API.
+
+Responses parse their JSON body once and discard that cached value when reloaded
+or replaced. If the API or an upstream proxy returns invalid or empty JSON,
+accessing `body` or a response attribute raises
+`Transloadit::Exception::InvalidResponse`, a subclass of `MultiJson::ParseError`.
+The exception exposes `status`, `raw_body`, and the original parser error through
+`cause` when available. Its message includes the HTTP status without including the
+response body. Treat the raw diagnostics as potentially sensitive when handling
+the exception.
 
 ### 2. Uploading multiple files
 

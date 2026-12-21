@@ -6,16 +6,19 @@ module Transloadit::Response::Assembly
   attr_accessor :transloadit
 
   def reload!
-    replace Transloadit::Request.new(self["assembly_ssl_url"]).get
+    url = assembly_ssl_url
+    raise ArgumentError, "Assembly response does not include a status URL" if url.nil? || url.empty?
+
+    replace Transloadit::Request.new(url).get
   end
 
   def cancel!
-    return replace Transloadit::Request.new(self["assembly_ssl_url"]).delete unless transloadit
+    return replace Transloadit::Request.new(assembly_ssl_url).delete unless transloadit
 
     auth = transloadit.to_hash
     # Separate cancellation attempts must not produce the same signed payload.
     auth[:nonce] = SecureRandom.uuid unless transloadit.secret.to_s.empty?
-    replace Transloadit::Request.new(self["assembly_ssl_url"], transloadit.secret)
+    replace Transloadit::Request.new(assembly_ssl_url, transloadit.secret)
       .delete(params: {auth: auth})
   end
 
@@ -44,7 +47,7 @@ module Transloadit::Response::Assembly
   end
 
   def finished?
-    aborted? || canceled? || completed? || error?
+    aborted? || canceled? || completed? || (error? && !status_rate_limit?)
   end
 
   def uploading?
@@ -55,8 +58,29 @@ module Transloadit::Response::Assembly
     self["error"] == "RATE_LIMIT_REACHED"
   end
 
+  def status_rate_limit?
+    self["error"] == "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"
+  end
+
+  # Seconds to wait before retrying: the API's info.retryIn, else a numeric
+  # Retry-After header, else 0.
   def wait_time
-    self["info"]["retryIn"] || 0
+    info = self["info"]
+    retry_in = info["retryIn"] if info.is_a?(Hash)
+    return retry_in if retry_in.is_a?(Numeric) && retry_in >= 0
+
+    retry_after = headers[:retry_after].to_s.strip
+    retry_after.match?(/\A\d+\z/) ? retry_after.to_i : 0
+  end
+
+  def replace(other)
+    assembly_ssl_url
+    super
+  end
+
+  # Status rate-limit responses omit this URL, so retain it across reloads.
+  def assembly_ssl_url
+    @assembly_ssl_url ||= self["assembly_ssl_url"]
   end
 
   DEFAULT_RELOAD_TRIES = 600
@@ -65,7 +89,7 @@ module Transloadit::Response::Assembly
     tries = options[:tries] || DEFAULT_RELOAD_TRIES
 
     tries.times do
-      sleep 1
+      sleep(status_rate_limit? ? [1, wait_time].max : 1)
       reload!
       return self if finished?
     end

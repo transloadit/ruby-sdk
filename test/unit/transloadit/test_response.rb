@@ -72,17 +72,12 @@ describe Transloadit::Response do
     end
   end
 
-  it "must handle blank bodies like the installed MultiJson version" do
+  it "must reject blank bodies regardless of the installed MultiJson version" do
     [nil, "", " \n"].each do |body|
       response = Transloadit::Response.new(body: body, headers: {}, status: 204)
 
-      begin
-        MultiJson.load(body)
-      rescue MultiJson::ParseError
-        assert_raises(MultiJson::ParseError) { response.body }
-      else
-        assert_nil response.body
-      end
+      error = assert_raises(Transloadit::Exception::InvalidResponse) { response.body }
+      _(error.status).must_equal 204
     end
   end
 
@@ -98,6 +93,7 @@ describe Transloadit::Response do
       status: 200
     )
 
+    _(response.body.fetch("ok")).must_equal "ASSEMBLY_EXECUTING"
     returned = response.replace(replacement)
 
     _(returned).must_be_same_as response
@@ -105,6 +101,88 @@ describe Transloadit::Response do
     _(response.headers).must_equal({x_request_id: "new-request"})
     _(response.code).must_equal 200
     _(response.status).must_equal 200
+  end
+
+  it "must parse a successful body only once" do
+    response = Transloadit::Response.new(body: '{"ok":"ASSEMBLY_COMPLETED"}', headers: {}, status: 200)
+    calls = 0
+    parser = Transloadit::JsonParser.method(:load)
+    with_singleton_method(Transloadit::JsonParser, :load, proc { |raw|
+      calls += 1
+      parser.call(raw)
+    }) do
+      parsed = response.body
+      _(response.body).must_be_same_as parsed
+      _(response["ok"]).must_equal "ASSEMBLY_COMPLETED"
+      _(response.inspect).must_equal parsed.inspect
+    end
+
+    _(calls).must_equal 1
+  end
+
+  it "must preserve array bodies" do
+    response = Transloadit::Response.new(body: '[{"assembly_id":"assembly-id"}]', headers: {}, status: 200)
+
+    _(response.body).must_equal [{"assembly_id" => "assembly-id"}]
+  end
+
+  it "must memoize JSON null and false without changing their values" do
+    null_response = Transloadit::Response.new(body: "null", headers: {}, status: 200)
+    false_response = Transloadit::Response.new(body: "false", headers: {}, status: 200)
+    assert_nil null_response.body
+    _(false_response.body).must_equal false
+
+    with_singleton_method(Transloadit::JsonParser, :load, proc { |_raw| raise "Body was parsed again" }) do
+      assert_nil null_response.body
+      _(false_response.body).must_equal false
+    end
+  end
+
+  it "must expose invalid-response diagnostics without including the body in the message" do
+    raw_body = "<html>Proxy error: sensitive upstream diagnostics</html>"
+    response = Transloadit::Response.new(body: raw_body, headers: {}, status: 502)
+
+    error = assert_raises(Transloadit::Exception::InvalidResponse) { response.body }
+
+    _(error.status).must_equal 502
+    _(error.raw_body).must_equal raw_body
+    _(error.cause).must_be_kind_of MultiJson::ParseError
+    _(error.message).must_equal "Transloadit returned invalid JSON (HTTP 502)"
+    _(error.message).wont_include "sensitive"
+  end
+
+  it "must keep invalid responses rescuable as MultiJson parse errors" do
+    response = Transloadit::Response.new(body: "invalid JSON", headers: {}, status: 500)
+
+    error = assert_raises(MultiJson::ParseError) { response.body }
+    _(error).must_be_kind_of Transloadit::Exception::InvalidResponse
+    _(error.data).must_equal "invalid JSON"
+  end
+
+  it "must wrap parse failures raised through attribute access" do
+    response = Transloadit::Response.new(body: "", headers: {}, status: 503)
+
+    error = assert_raises(Transloadit::Exception::InvalidResponse) { response["ok"] }
+    _(error.status).must_equal 503
+  end
+
+  it "must reject whitespace-only bodies" do
+    response = Transloadit::Response.new(body: " \n\t", headers: {}, status: 502)
+
+    assert_raises(Transloadit::Exception::InvalidResponse) { response.body }
+  end
+
+  it "must discard a parsed body when a replacement contains invalid JSON" do
+    response = Transloadit::Response.new(body: '{"ok":"ASSEMBLY_EXECUTING"}', headers: {}, status: 200)
+    _(response.body.fetch("ok")).must_equal "ASSEMBLY_EXECUTING"
+    replacement = Transloadit::Response.new(body: "upstream failure", headers: {}, status: 502)
+
+    response.replace(replacement)
+    error = assert_raises(Transloadit::Exception::InvalidResponse) { response.body }
+    _(error.status).must_equal 502
+
+    response.replace(Transloadit::Response.new(body: '{"ok":"ASSEMBLY_COMPLETED"}', headers: {}, status: 200))
+    _(response["ok"]).must_equal "ASSEMBLY_COMPLETED"
   end
 
   describe "when initialized" do
@@ -193,6 +271,118 @@ describe Transloadit::Response do
           @response.reload_until_finished! tries: 1
         end
       end
+    end
+
+    it "must retry status rate limits at the original URL after retryIn" do
+      WebMock.reset!
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+      WebMock.stub_request(:get, request_uri).to_return(
+        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":5}}'},
+        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      )
+      delays = []
+
+      with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
+        _(response.reload_until_finished!(tries: 2)).must_be_same_as response
+      end
+
+      _(delays).must_equal [1, 5]
+      _(response.completed?).must_equal true
+      _(response.assembly_ssl_url).must_equal request_uri
+      WebMock.assert_requested(:get, request_uri, times: 2)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must retain the status URL when manually reloading after a rate limit" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'},
+        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      )
+
+      @response.reload!
+      _(@response.status_rate_limit?).must_equal true
+      _(@response.finished?).must_equal false
+      _(@response.wait_time).must_equal 0
+      @response.reload!
+
+      _(@response.completed?).must_equal true
+      WebMock.assert_requested(:get, request_uri, times: 2)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must still stop polling at the tries limit when status requests are rate limited" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'
+      )
+
+      with_singleton_method(@response, :sleep, proc { |_delay| }) do
+        assert_raises Transloadit::Exception::ReloadLimitReached do
+          @response.reload_until_finished!(tries: 2)
+        end
+      end
+
+      _(@response.finished?).must_equal false
+      WebMock.assert_requested(:get, request_uri, times: 2)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must fall back to a numeric Retry-After header for status rate limits" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        {status: 429, headers: {"Retry-After" => "7"},
+         body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'},
+        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      )
+      delays = []
+
+      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
+        @response.reload_until_finished!(tries: 2)
+      end
+
+      _(delays).must_equal [1, 7]
+      _(@response.completed?).must_equal true
+    ensure
+      WebMock.reset!
+    end
+
+    it "must ignore Retry-After dates and malformed retryIn values" do
+      response = Transloadit::Response.new(
+        body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":"unavailable"}',
+        headers: {"Retry-After" => "Wed, 21 Oct 2026 07:28:00 GMT"}, status: 429
+      ).extend!(Transloadit::Response::Assembly)
+
+      _(response.wait_time).must_equal 0
+    end
+
+    it "must cancel at the original URL after a status rate limit" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'
+      )
+      WebMock.stub_request(:delete, request_uri).to_return(body: '{"ok":"ASSEMBLY_CANCELED"}')
+
+      @response.reload!
+      @response.cancel!
+
+      _(@response.canceled?).must_equal true
+      WebMock.assert_requested(:delete, request_uri)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must reject a reload without a status URL before making a request" do
+      response = Transloadit::Response.new(body: "{}", headers: {}, status: 200)
+        .extend!(Transloadit::Response::Assembly)
+
+      assert_raises(ArgumentError) { response.reload! }
     end
   end
 
