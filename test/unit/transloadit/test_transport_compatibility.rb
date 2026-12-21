@@ -7,9 +7,12 @@ describe "Faraday transport compatibility" do
 
   before do
     WebMock.reset!
+    @original_trusted_hosts = Transloadit::Request.trusted_hosts
+    Transloadit::Request.trusted_hosts = @original_trusted_hosts + ["api2.example.test"]
   end
 
   after do
+    Transloadit::Request.trusted_hosts = @original_trusted_hosts if @original_trusted_hosts
     WebMock.reset!
   end
 

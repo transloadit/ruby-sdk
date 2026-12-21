@@ -384,6 +384,88 @@ describe Transloadit::Response do
 
       assert_raises(ArgumentError) { response.reload! }
     end
+
+    it "must reject untrusted, HTTP, relative, and malformed assembly_ssl_url on reload! and cancel!" do
+      WebMock.reset!
+      client = Transloadit.new(key: "workspace-key", secret: "workspace-secret")
+      bad_urls = [
+        nil,
+        "",
+        123,
+        "/assemblies/123",
+        "assemblies/123",
+        "//api2.transloadit.com/assemblies/123",
+        "https:///assemblies/123",
+        "http://api2-jane.transloadit.com/assemblies/123",
+        "https://evil.example/assemblies/123",
+        "https://transloadit.com/assemblies/123",
+        "https://not-transloadit.com/assemblies/123",
+        "https://api2.transloadit.com.evil.example/assemblies/123",
+        "https://api2.transloadit.dev/assemblies/123",
+        "https://user:pass@api2-jane.transloadit.com/assemblies/123",
+        "https://@api2-jane.transloadit.com/assemblies/123",
+        "https://:@api2-jane.transloadit.com/assemblies/123",
+        "https://api2-jane.transloadit.com//assemblies/123",
+        "mailto:hello",
+        "not a valid url ://"
+      ]
+
+      bad_urls.each do |bad_url|
+        payload = MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: bad_url)
+        unsigned = Transloadit::Response.new(body: payload, headers: {}, status: 200)
+          .extend!(Transloadit::Response::Assembly)
+        signed = Transloadit::Response.new(body: payload, headers: {}, status: 200)
+          .extend!(Transloadit::Response::Assembly)
+        signed.transloadit = client
+
+        assert_raises(ArgumentError, "Expected reload! to reject #{bad_url.inspect}") { unsigned.reload! }
+        assert_raises(ArgumentError, "Expected unsigned cancel! to reject #{bad_url.inspect}") { unsigned.cancel! }
+        assert_raises(ArgumentError, "Expected signed cancel! to reject #{bad_url.inspect}") { signed.cancel! }
+      end
+
+      WebMock.assert_not_requested(:any, /.*/)
+    ensure
+      WebMock.reset!
+    end
+
+    it "must follow configured trusted hosts for reload! and cancel! and not follow redirects" do
+      WebMock.reset!
+      original_hosts = Transloadit::Request.trusted_hosts
+      dev_url = "https://api2-jane.eu-west-1.transloadit.dev/assemblies/123"
+      redirect_url = "https://evil.example/assemblies/123"
+      Transloadit::Request.trusted_hosts = original_hosts + ["*.transloadit.dev"]
+
+      WebMock.stub_request(:get, dev_url).to_return(
+        status: 302,
+        headers: {"Location" => redirect_url},
+        body: '{"ok":"ASSEMBLY_EXECUTING"}'
+      )
+      WebMock.stub_request(:delete, dev_url).to_return(
+        status: 200,
+        body: '{"ok":"ASSEMBLY_CANCELED"}'
+      )
+
+      response = Transloadit::Response.new(
+        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: dev_url),
+        headers: {}, status: 200
+      ).extend!(Transloadit::Response::Assembly)
+
+      response.reload!
+      _(response.status).must_equal 302
+      _(response.headers[:location]).must_equal redirect_url
+      WebMock.assert_not_requested(:get, redirect_url)
+
+      response.cancel!
+      _(response.canceled?).must_equal true
+      WebMock.assert_requested(:delete, dev_url)
+
+      Transloadit::Request.trusted_hosts = original_hosts
+      assert_raises(ArgumentError) { response.reload! }
+      assert_raises(ArgumentError) { response.cancel! }
+    ensure
+      Transloadit::Request.trusted_hosts = original_hosts if original_hosts
+      WebMock.reset!
+    end
   end
 
   describe "statuses" do

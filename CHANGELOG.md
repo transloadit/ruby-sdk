@@ -1,5 +1,7 @@
 ### Unreleased
 
+- BREAKING: Require HTTPS and a configured trusted host for absolute API URLs in `Transloadit::Request` and Assembly `reload!`/`cancel!` status URLs, defaulting `Transloadit::Request.trusted_hosts` to `["*.transloadit.com"]` while preserving relative API paths. Plain `http://`, lookalike suffixes, embedded userinfo, unconfigured ports, and malformed/hostless Assembly status URLs now raise `ArgumentError` before any network request. `Request#url` is now deep-frozen (including for relative paths), so mutating it in place raises `FrozenError`; construct a new `Transloadit::Request` with the updated URL instead. Custom HTTPS endpoints and development domains (`*.transloadit.dev`, `*.transloadit.work`) are opt-in via `Transloadit::Request.trusted_hosts=` (required for Assembly `reload!`/`cancel!`) or per-request `trusted_hosts:` on `Transloadit::Request.new` (see README section 12).
+
 ### 4.2.2 / 2026-12-17
 
 - Fix response and notification decoding with JSON 3 on Ruby 3.1. Applications no longer need to pin JSON below 3 for the SDK.
