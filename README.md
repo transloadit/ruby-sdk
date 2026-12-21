@@ -106,7 +106,7 @@ assembly = transloadit.assembly(
 
 response = assembly.create! open('/PATH/TO/FILE.jpg')
 
-# polls the response with bounded backoff until all processing is finished
+# reloads the response once per second until all processing is finished
 response.reload_until_finished!
 
 if response.error?
@@ -130,7 +130,7 @@ completed, or examine other attributes of the request.
 # returns the unique API ID of the assembly
 response[:assembly_id] # => '9bd733a...'
 
-# reads the current status URL field with the default string-keyed parser
+# returns the API URL endpoint for the assembly
 response[:assembly_ssl_url] # => 'https://api2.vivian.transloadit.com/assemblies/9bd733a...'
 
 # checks how many bytes were expected / received by transloadit
@@ -165,34 +165,42 @@ API at the time the <dfn>Assembly</dfn> was created. You have to explicitly ask 
 # reloads the response's contents from the REST API
 response.reload!
 
-# reloads with bounded backoff until all processing is finished, up to the
-# :tries limit (default 600 when :timeout is not set), otherwise raises
-# Transloadit::Exception::ReloadLimitReached
-response.reload_until_finished! tries: 300
+# wait one second between polls, up to 300 attempts
+response.reload_until_finished!(tries: 300)
 
-# or bound total polling time with a monotonic deadline (:timeout), raising
-# Transloadit::Exception::ReloadTimeout when the deadline is exceeded
-response.reload_until_finished! timeout: 60, interval: 1, max_interval: 8
+# alternatively, use a 90-second polling budget with backoff
+response.reload_until_finished!(timeout: 90, interval: 0.5, max_interval: 4)
 ```
 
-`reload_until_finished!` returns immediately if the Assembly is already finished.
-Otherwise the first poll follows a 1-second delay (`interval:`). The delay grows by
-1.5× after a normal poll and 2× after a status rate limit, up to 8 seconds
-(`max_interval:`). Pass `max_interval: 1` to keep the previous 1-second cadence.
+`reload_until_finished!` returns the same response immediately if the Assembly
+has finished, including when it ended in an error. By default, or with only
+`tries`, it waits one second before each poll.
 
-With `timeout:`, the SDK uses a monotonic deadline and only limits the number of
-polls if you also set `tries:`. It raises `Transloadit::Exception::ReloadTimeout`
-if the next delay would reach or exceed the deadline, or if the budget runs out
-before dispatch. The SDK caps each request's timeouts at the time remaining after
-Faraday builds the connection and adapter. Shorter transport timeouts still apply.
-Net::HTTP times each phase separately, so a request can finish after the deadline.
+Check any wrappers that forward options. Earlier versions ignored `timeout`,
+`interval`, and `max_interval`. Non-`nil` values now enable backoff. The first wait
+is `interval` seconds (default 1). Each subsequent wait grows by 1.5×, or 2×
+after a status rate limit, up to `max_interval` (default 8 seconds). A longer
+server delay always takes precedence. Use `max_interval: 1` with a timeout to
+keep one-second polling. Both intervals must be positive. If you set both,
+`max_interval` must be at least `interval`. If you set just one, the other
+default adjusts as needed to keep the first wait within the maximum.
 
-A status rate limit (`status_rate_limit?`) leaves `finished?` false. Before retrying,
-the SDK waits at least the server's `info.retryIn` seconds, falling back to a
-numeric `Retry-After` header. This wait can exceed `max_interval:`. Polling raises
-`Transloadit::Exception::InvalidResponse` if neither `ok` nor `error` contains a
-nonblank string, even when the body is valid JSON. While an Assembly is executing,
-a blank or non-string `error` field does not stop polling.
+Without `timeout`, `tries` defaults to 600. With `timeout`, only an explicit
+`tries` limits attempts. The first limit reached wins. Exhausting attempts raises
+`Transloadit::Exception::ReloadLimitReached`. If time runs out or the next wait
+would use all remaining time, `Transloadit::Exception::ReloadTimeout` exposes
+the latest `response` and the configured `timeout` in seconds.
+
+The monotonic budget includes parsing, waits, and requests. At dispatch, each
+polling GET caps the open, read, and write timeouts at the remaining budget.
+Net::HTTP applies these limits separately, so a request in progress can finish
+after the deadline. A terminal result still counts and no further poll starts.
+
+Assembly status rate limits are temporary polling errors. `reload_until_finished!`
+keeps polling the original status URL and waits at least the server’s `info.retryIn`
+seconds (or a numeric `Retry-After` header) before retrying. `cancel!` also keeps
+using the original status URL. The `tries` limit still applies. A status rate limit does
+not make `finished?` return `true`; `status_rate_limit?` identifies this response.
 
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).
@@ -642,22 +650,13 @@ Transloadit::Request.new(
 ).get
 ```
 
-Custom endpoints must use HTTPS and DNS hostnames or IPv4 literals. IPv6
-literals such as `[::1]` are unsupported. Assembly helpers check the global
-`Transloadit::Request.trusted_hosts` list on every use, including for retained
-URLs. A per-request `trusted_hosts:` setting applies only to that request.
-
-An Assembly status URL must have the form `https://<trusted-host>/assemblies/<id>`,
-with a single nonempty ID segment, no percent escapes, query string or fragment,
-and no `.` or `..` ID. A non-default port must be explicitly trusted.
-`response.assembly_ssl_url` retains the first valid URL across reloads and
-replacements, including rate-limit responses that omit it. If no valid URL is
-available, the helper returns `nil` and `reload!` and `cancel!` raise
-`ArgumentError` before sending a request.
-
-To read the raw field from the current body, use `response[:assembly_ssl_url]`
-with the default string keys or `response.body[:assembly_ssl_url]` with symbolized
-keys. For a custom mapping, use its own lookup method on `response.body`.
+Plain `http://` is never accepted for absolute API URLs, even for configured
+trusted hosts. Custom endpoints must use DNS hostnames (or IPv4 literals); IPv6
+literal endpoints such as `[::1]` are not supported in `trusted_hosts`. Assembly
+response helpers (`reload!` and `cancel!`) always validate `assembly_ssl_url`
+against the global `Transloadit::Request.trusted_hosts` list, so custom or
+development domains used with those helpers must be configured globally rather
+than via per-request `trusted_hosts:`.
 
 ## Example
 

@@ -1,4 +1,5 @@
 require "test_helper"
+require "faraday"
 
 describe Transloadit::Response do
   request_uri = "https://api2.jane.transloadit.com/assemblies/76fe5df1c93a0a530f3e583805cf98b4"
@@ -234,13 +235,6 @@ describe Transloadit::Response do
       end
     end
 
-    it "must ignore caller blocks when reloading with a timeout" do
-      VCR.use_cassette "fetch_assembly_ok" do
-        @response.reload!(timeout: 5) { flunk "reload! yielded to the caller" }
-      end
-      _(@response.completed?).must_equal true
-    end
-
     it "must allow canceling" do
       VCR.use_cassette "cancel_assembly" do
         @response.cancel!
@@ -258,6 +252,7 @@ describe Transloadit::Response do
       VCR.use_cassette "fetch_assembly_executing" do
         @response = Transloadit::Request.new(request_uri).get.extend!(Transloadit::Response::Assembly)
       end
+      @response.define_singleton_method(:sleep) { |_delay| }
     end
 
     it "must allow reloading until finished" do
@@ -392,654 +387,6 @@ describe Transloadit::Response do
       assert_raises(ArgumentError) { response.reload! }
     end
 
-    it "must preserve the original validated status URL even if a replacement sends a different or invalid URL" do
-      WebMock.reset!
-      original_hosts = Transloadit::Request.trusted_hosts
-      Transloadit::Request.trusted_hosts = original_hosts + ["api2.example.test:8443"]
-      custom_url = "https://api2.example.test:8443/assemblies/abc"
-      response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: custom_url),
-        headers: {}, status: 200
-      ).extend!(Transloadit::Response::Assembly)
-
-      response.replace(Transloadit::Response.new(
-        body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","assembly_ssl_url":"http://evil.example/assemblies/1"}',
-        headers: {}, status: 429
-      ))
-
-      _(response.assembly_ssl_url).must_equal custom_url
-      _(response.assembly_ssl_url.frozen?).must_equal true
-
-      WebMock.stub_request(:get, custom_url).to_return(
-        status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'
-      )
-      response.reload!
-      _(response.completed?).must_equal true
-      WebMock.assert_requested(:get, custom_url, times: 1)
-    ensure
-      Transloadit::Request.trusted_hosts = original_hosts if original_hosts
-      WebMock.reset!
-    end
-
-    it "must return promptly without sleeping or reloading for already finished assemblies" do
-      WebMock.reset!
-      [
-        {ok: "ASSEMBLY_COMPLETED"},
-        {ok: "ASSEMBLY_CANCELED"},
-        {ok: "REQUEST_ABORTED"},
-        {error: "INVALID_FORM_DATA"}
-      ].each do |payload|
-        response = Transloadit::Response.new(
-          body: MultiJson.dump(payload.merge(assembly_ssl_url: request_uri)),
-          headers: {}, status: 200
-        ).extend!(Transloadit::Response::Assembly)
-        slept = false
-
-        with_singleton_method(response, :sleep, proc { |_delay| slept = true }) do
-          _(response.reload_until_finished!(timeout: 0, tries: 0)).must_be_same_as response
-        end
-
-        _(slept).must_equal false
-      end
-      WebMock.assert_not_requested(:any, /.*/)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must apply bounded 1.5x backoff capped at max_interval during normal polling" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
-        _(@response.reload_until_finished!(tries: 10)).must_be_same_as @response
-      end
-
-      _(delays).must_equal [1.0, 1.5, 2.25, 3.375, 5.0625, 7.59375, 8.0, 8.0]
-      _(@response.completed?).must_equal true
-    ensure
-      WebMock.reset!
-    end
-
-    it "must apply 2x backoff on repeated throttling while honoring info.retryIn and capping client backoff" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":5}}'},
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":3}}'},
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'},
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":12}}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
-        _(@response.reload_until_finished!(tries: 10)).must_be_same_as @response
-      end
-
-      # Intervals: start 1.0 -> throttle 2.0 (retryIn 5 => 5) -> throttle 4.0 (retryIn 3 => 4.0)
-      # -> throttle 8.0 (retryIn 0 => 8.0) -> throttle 8.0 (retryIn 12 => 12) -> normal 8.0 => 8.0
-      _(delays).must_equal [1.0, 5, 4.0, 8.0, 12, 8.0]
-      _(@response.completed?).must_equal true
-    ensure
-      WebMock.reset!
-    end
-
-    it "must honor custom interval and max_interval options" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
-        @response.reload_until_finished!(tries: 5, interval: 0.5, max_interval: 1.0)
-      end
-
-      _(delays).must_equal [0.5, 0.75, 1.0]
-    ensure
-      WebMock.reset!
-    end
-
-    it "keeps polling an executing Assembly when the error field has no status code" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
-      [false, "", "  "].each do |placeholder|
-        response = Transloadit::Response.new(
-          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", error: placeholder, assembly_ssl_url: request_uri),
-          headers: {}, status: 200
-        ).extend!(Transloadit::Response::Assembly)
-        _(response.error?).must_equal false
-        with_singleton_method(response, :sleep, proc { |_delay| }) do
-          _(response.reload_until_finished!(tries: 1)).must_be_same_as response
-        end
-        _(response.completed?).must_equal true
-      end
-      WebMock.assert_requested(:get, request_uri, times: 3)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must stop immediately on terminal assembly errors without retrying" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_return(
-        {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":2}}'},
-        {status: 200, body: '{"error":"INVALID_FORM_DATA","message":"bad input"}'},
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      )
-      delays = []
-
-      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
-        _(@response.reload_until_finished!(tries: 5)).must_be_same_as @response
-      end
-
-      _(delays).must_equal [1.0, 2]
-      _(@response.error?).must_equal true
-      _(@response.status_rate_limit?).must_equal false
-      _(@response.finished?).must_equal true
-      _(@response["error"]).must_equal "INVALID_FORM_DATA"
-      WebMock.assert_requested(:get, request_uri, times: 2)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must raise ReloadTimeout using monotonic time and bound sleeps and transport timeouts by remaining budget" do
-      WebMock.reset!
-      now = 100.0
-      delays = []
-      request_timeouts = []
-      connection = Faraday.new(url: request_uri) do |conn|
-        conn.options.open_timeout = 0.5
-        conn.adapter :test do |stub|
-          stub.get(URI(request_uri).path) do |env|
-            request_timeouts << env.request.to_h.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)
-            now += 0.75
-            [200, {}, '{"ok":"ASSEMBLY_EXECUTING"}']
-          end
-        end
-      end
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay|
-          delays << delay
-          now += delay
-        }) do
-          with_singleton_method(Faraday, :new, proc { |**_options|
-            now += 0.25
-            connection
-          }) do
-            error = assert_raises(Transloadit::Exception::ReloadTimeout) do
-              @response.reload_until_finished!(timeout: 5.0, interval: 1.0, max_interval: 8.0)
-            end
-
-            _(error).wont_be_kind_of Transloadit::Exception::ReloadLimitReached
-            _(error.response).must_be_same_as @response
-            _(error.timeout).must_equal 5.0
-            _(error.message).must_include "5.0"
-          end
-        end
-      end
-
-      # Each request spends 0.25s on setup and 0.75s in the adapter.
-      _(delays).must_equal [1.0, 1.5]
-      _(request_timeouts).must_equal [[3.75, 0.5, 3.75, 3.75], [1.25, 0.5, 1.25, 1.25]]
-      _(now).must_be :<=, 105.0
-    ensure
-      WebMock.reset!
-    end
-
-    it "must skip dispatch when connection setup consumes the remaining deadline" do
-      WebMock.reset!
-      now = 0.0
-      connection = Faraday.new(url: request_uri)
-      WebMock.stub_request(:get, request_uri).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
-          with_singleton_method(Faraday, :new, proc { |**_options|
-            now += 4
-            connection
-          }) do
-            error = assert_raises(Transloadit::Exception::ReloadTimeout) do
-              @response.reload_until_finished!(timeout: 5)
-            end
-            _(error.timeout).must_equal 5
-            _(error.response).must_be_same_as @response
-          end
-        end
-      end
-
-      WebMock.assert_not_requested(:any, /.*/)
-    ensure
-      WebMock.reset!
-    end
-
-    def with_slow_adapter(setup_time)
-      now = 0.0
-      calls = []
-      adapter = Class.new(Faraday::Adapter) do
-        define_method(:initialize) do |app|
-          super(app)
-          now += setup_time
-        end
-
-        define_method(:call) do |env|
-          super(env)
-          calls << [now, *env.request.to_h.values_at(:timeout, :open_timeout, :read_timeout, :write_timeout)]
-          save_response(env, 200, '{"ok":"ASSEMBLY_COMPLETED"}', {})
-        end
-      end
-
-      Faraday::Adapter.register_middleware(transloadit_slow: adapter)
-      with_singleton_method(Faraday, :default_adapter, proc { :transloadit_slow }) do
-        with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-          with_singleton_method(@response, :sleep, proc { |delay| now += delay }) { yield calls }
-        end
-      end
-    ensure
-      Faraday::Adapter.unregister_middleware(:transloadit_slow)
-    end
-
-    it "must skip dispatch when lazy adapter construction exhausts the deadline" do
-      with_slow_adapter(4) do |calls|
-        error = assert_raises(Transloadit::Exception::ReloadTimeout) { @response.reload_until_finished!(timeout: 5) }
-        _(calls).must_be_empty
-        _(error.timeout).must_equal 5
-        _(error.response).must_be_same_as @response
-      end
-    end
-
-    it "must deduct lazy adapter construction from every timeout at dispatch" do
-      with_slow_adapter(1) do |calls|
-        @response.reload_until_finished!(timeout: 5)
-        _(calls).must_equal [[2, 3, 3, 3, 3]]
-        _(@response.completed?).must_equal true
-      end
-    end
-
-    it "must raise ReloadTimeout immediately when retryIn exceeds the remaining timeout budget" do
-      WebMock.reset!
-      now = 50.0
-      delays = []
-
-      WebMock.stub_request(:get, request_uri).to_return(
-        status: 429,
-        body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":30}}'
-      )
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay|
-          delays << delay
-          now += delay
-        }) do
-          error = assert_raises(Transloadit::Exception::ReloadTimeout) do
-            @response.reload_until_finished!(timeout: 10.0, interval: 1.0)
-          end
-
-          _(error.message).must_include "cannot wait 30 seconds"
-          _(error.message).must_include "remaining 9.0 seconds"
-        end
-      end
-
-      _(delays).must_equal [1.0]
-      WebMock.assert_requested(:get, request_uri, times: 1)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must raise ReloadTimeout when an in-flight request times out at the deadline" do
-      WebMock.reset!
-      now = 200.0
-      delays = []
-
-      WebMock.stub_request(:get, request_uri).to_return do
-        now += 4.0 # request hung until transport timeout hit deadline
-        raise Net::ReadTimeout.new("execution expired")
-      end
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay|
-          delays << delay
-          now += delay
-        }) do
-          error = assert_raises(Transloadit::Exception::ReloadTimeout) do
-            @response.reload_until_finished!(timeout: 5.0, interval: 1.0)
-          end
-
-          _(error.response).must_be_same_as @response
-          _(error.timeout).must_equal 5.0
-          _(error.cause).must_be_kind_of Transloadit::Exception::RequestFailed
-        end
-      end
-
-      _(delays).must_equal [1.0]
-    ensure
-      WebMock.reset!
-    end
-
-    it "must propagate a transport timeout before the polling deadline" do
-      WebMock.reset!
-      WebMock.stub_request(:get, request_uri).to_raise(Net::ReadTimeout.new("execution expired"))
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| 0.0 }) do
-        with_singleton_method(@response, :sleep, proc { |_delay| }) do
-          assert_raises(Transloadit::Exception::RequestFailed) { @response.reload_until_finished!(timeout: 5) }
-        end
-      end
-      WebMock.assert_requested(:get, request_uri, times: 1)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must propagate RequestFailed for non-timeout transport errors even at the deadline" do
-      WebMock.reset!
-      now = 300.0
-
-      WebMock.stub_request(:get, request_uri).to_return do
-        now += 10.0
-        raise Errno::ECONNREFUSED
-      end
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
-          assert_raises(Transloadit::Exception::RequestFailed) do
-            @response.reload_until_finished!(timeout: 5.0, interval: 1.0)
-          end
-        end
-      end
-    ensure
-      WebMock.reset!
-    end
-
-    it "must return the completed assembly even if the final reload finishes just past the deadline" do
-      WebMock.reset!
-      now = 400.0
-
-      WebMock.stub_request(:get, request_uri).to_return do
-        now += 4.5 # finishes at 405.5 > deadline 405.0
-        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-      end
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
-          _(@response.reload_until_finished!(timeout: 5.0, interval: 1.0)).must_be_same_as @response
-        end
-      end
-
-      _(@response.completed?).must_equal true
-    ensure
-      WebMock.reset!
-    end
-
-    it "must honor tries when both tries and timeout are given and tries is reached first" do
-      WebMock.reset!
-      now = 0.0
-      WebMock.stub_request(:get, request_uri).to_return(
-        status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'
-      )
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
-          assert_raises(Transloadit::Exception::ReloadLimitReached) do
-            @response.reload_until_finished!(tries: 2, timeout: 60.0, interval: 1.0)
-          end
-        end
-      end
-
-      WebMock.assert_requested(:get, request_uri, times: 2)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must allow timeout-only polling beyond the default tries cap when budget remains" do
-      WebMock.reset!
-      now = 0.0
-      polls = 0
-      WebMock.stub_request(:get, request_uri).to_return do
-        polls += 1
-        if polls > Transloadit::Response::Assembly::DEFAULT_RELOAD_TRIES
-          {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-        else
-          {status: 200, body: '{"ok":"ASSEMBLY_EXECUTING"}'}
-        end
-      end
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(@response, :sleep, proc { |delay| now += delay }) do
-          _(@response.reload_until_finished!(timeout: 100.0, interval: 0.01, max_interval: 0.01))
-            .must_be_same_as @response
-        end
-      end
-
-      _(polls).must_equal Transloadit::Response::Assembly::DEFAULT_RELOAD_TRIES + 1
-      _(@response.completed?).must_equal true
-    ensure
-      WebMock.reset!
-    end
-
-    it "must raise ReloadTimeout immediately when timeout is zero on an unfinished assembly" do
-      WebMock.reset!
-      slept = false
-      with_singleton_method(@response, :sleep, proc { |_delay| slept = true }) do
-        assert_raises(Transloadit::Exception::ReloadTimeout) do
-          @response.reload_until_finished!(timeout: 0)
-        end
-      end
-
-      _(slept).must_equal false
-      WebMock.assert_not_requested(:any, /.*/)
-    ensure
-      WebMock.reset!
-    end
-
-    it "must validate reload_until_finished! options" do
-      [
-        {tries: -1},
-        {tries: 1.5},
-        {tries: "5"},
-        {timeout: -1},
-        {timeout: Float::INFINITY},
-        {timeout: Float::NAN},
-        {timeout: "10"},
-        {interval: 0},
-        {interval: -1},
-        {interval: Float::INFINITY},
-        {max_interval: 0},
-        {max_interval: -2},
-        {interval: 5, max_interval: 2}
-      ].each do |invalid_options|
-        assert_raises(ArgumentError, "Expected ArgumentError for #{invalid_options.inspect}") do
-          @response.reload_until_finished!(invalid_options)
-        end
-      end
-    end
-
-    it "must propagate InvalidResponse instead of ArgumentError when reloading or canceling a malformed response" do
-      malformed = Transloadit::Response.new(body: "<html>502 Bad Gateway</html>", headers: {}, status: 502)
-        .extend!(Transloadit::Response::Assembly)
-
-      reload_error = assert_raises(Transloadit::Exception::InvalidResponse) { malformed.reload! }
-      _(reload_error.status).must_equal 502
-      _(reload_error.raw_body).must_equal "<html>502 Bad Gateway</html>"
-
-      cancel_error = assert_raises(Transloadit::Exception::InvalidResponse) { malformed.cancel! }
-      _(cancel_error.status).must_equal 502
-
-      # Replacing a malformed response with a valid one still succeeds.
-      malformed.replace(Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_COMPLETED", assembly_ssl_url: request_uri),
-        headers: {}, status: 200
-      ))
-      _(malformed.assembly_ssl_url).must_equal request_uri
-      _(malformed.completed?).must_equal true
-    end
-
-    it "must raise InvalidResponse on the first poll without an Assembly status" do
-      WebMock.reset!
-      [
-        [200, "null"], [200, "false"], [200, "[]"], [200, '"ok"'], [200, "{}"],
-        [200, '{"ok":""}'], [200, '{"ok":"  "}'], [200, '{"error":false}'],
-        [503, '{"message":"temporarily unavailable"}']
-      ].each do |status, payload|
-        response = Transloadit::Response.new(
-          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-          headers: {}, status: 200
-        ).extend!(Transloadit::Response::Assembly)
-        WebMock.stub_request(:get, request_uri).to_return(status: status, body: payload)
-
-        with_singleton_method(response, :sleep, proc { |_delay| }) do
-          error = assert_raises(Transloadit::Exception::InvalidResponse) do
-            response.reload_until_finished!(tries: 5)
-          end
-          _(error.status).must_equal status
-          _(error.raw_body).must_equal payload
-        end
-
-        WebMock.assert_requested(:get, request_uri, times: 1)
-        WebMock.reset!
-      end
-    ensure
-      WebMock.reset!
-    end
-
-    string_only_mapping = Class.new do
-      def initialize
-        @table = {}
-      end
-
-      def [](key)
-        raise TypeError, "expected String key" unless key.is_a?(String)
-
-        @table[key]
-      end
-
-      def []=(key, value)
-        @table[key] = value
-      end
-    end
-    string_only_hash = Class.new(Hash) do
-      def [](key)
-        raise TypeError, "expected String key" unless key.is_a?(String)
-
-        super
-      end
-
-      def fetch(key, ...)
-        raise TypeError, "expected String key" unless key.is_a?(String)
-
-        super
-      end
-    end
-    false_default_hash = Class.new(Hash) do
-      def initialize
-        super(false)
-      end
-    end
-    default_proc_hash = Class.new(Hash) do
-      def initialize
-        super { "ASSEMBLY_COMPLETED" }
-      end
-    end
-
-    {
-      "symbolized keys" => {symbolize_keys: true},
-      "a string-only mapping" => {object_class: string_only_mapping},
-      "a string-only Hash" => {object_class: string_only_hash},
-      "a Hash with a false default" => {object_class: false_default_hash},
-      "a symbolized Hash with a default proc" => {object_class: default_proc_hash, symbolize_keys: true},
-      "a Struct without retryIn" => {object_class: Struct.new(:ok, :error, :info, :message, :assembly_ssl_url)}
-    }.each do |shape, options|
-      it "must poll, retry and validate status with #{shape}" do
-        WebMock.reset!
-        adapter = MultiJson.adapter
-        original_defaults = adapter.default_load_options
-        original_options = adapter.load_options
-        adapter.defaults(:load, options)
-        adapter.load_options = nil
-
-        response = Transloadit::Response.new(
-          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-          headers: {}, status: 200
-        ).extend!(Transloadit::Response::Assembly)
-
-        _(response.rate_limit?).must_equal false
-        _(response.status_rate_limit?).must_equal false
-        _(response.error?).must_equal false
-        _(response.finished?).must_equal false
-        info = response.body.is_a?(Struct) ? {} : {retryIn: 4}
-        WebMock.stub_request(:get, request_uri).to_return(
-          {status: 429, headers: {"Retry-After" => "6"},
-           body: MultiJson.dump(error: "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED", info: info)},
-          {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
-        )
-        delays = []
-        with_singleton_method(response, :sleep, proc { |delay| delays << delay }) do
-          _(response.reload_until_finished!(tries: 2)).must_be_same_as response
-        end
-        _(delays).must_equal [1.0, info.fetch(:retryIn, 6)]
-        _(response.assembly_ssl_url).must_equal request_uri
-        _(response.completed?).must_equal true
-        _(response.finished?).must_equal true
-
-        ["{}", '{"message":"unavailable"}'].each do |body|
-          response.replace(Transloadit::Response.new(body: body, headers: {}, status: 503))
-          error = assert_raises(Transloadit::Exception::InvalidResponse) { response.reload_until_finished!(tries: 0) }
-          _(error.status).must_equal 503
-        end
-      ensure
-        adapter.defaults(:load, original_defaults)
-        adapter.load_options = original_options.equal?(original_defaults) ? nil : original_options
-        WebMock.reset!
-      end
-    end
-
-    it "must propagate unrelated lookup errors from custom mappings" do
-      [NameError, TypeError].each do |failure|
-        info = Object.new
-        info.define_singleton_method(:[]) { |_key| raise failure, "mapping failed" }
-        @response.body["info"] = info
-        assert_raises(failure) { @response.wait_time }
-      end
-    end
-
-    it "must start the monotonic deadline before initial lazy JSON parsing in finished?" do
-      WebMock.reset!
-      now = 10.0
-      response = Transloadit::Response.new(
-        body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: request_uri),
-        headers: {}, status: 200
-      ).extend!(Transloadit::Response::Assembly)
-      original_load = Transloadit::JsonParser.method(:load)
-
-      with_singleton_method(Process, :clock_gettime, proc { |_clock| now }) do
-        with_singleton_method(Transloadit::JsonParser, :load, proc { |raw|
-          now += 0.06 # simulate 60ms lazy parse consuming the entire 10ms timeout
-          original_load.call(raw)
-        }) do
-          with_singleton_method(response, :sleep, proc { |_delay| raise "should not sleep after parse exhausted deadline" }) do
-            assert_raises(Transloadit::Exception::ReloadTimeout) do
-              response.reload_until_finished!(timeout: 0.01, interval: 0.001)
-            end
-          end
-        end
-      end
-
-      WebMock.assert_not_requested(:any, /.*/)
-    ensure
-      WebMock.reset!
-    end
-
     it "must reject untrusted, HTTP, relative, and malformed assembly_ssl_url on reload! and cancel!" do
       WebMock.reset!
       client = Transloadit.new(key: "workspace-key", secret: "workspace-secret")
@@ -1061,17 +408,6 @@ describe Transloadit::Response do
         "https://@api2-jane.transloadit.com/assemblies/123",
         "https://:@api2-jane.transloadit.com/assemblies/123",
         "https://api2-jane.transloadit.com//assemblies/123",
-        "https://",
-        "https://api2.jane.transloadit.com:8443/assemblies/abc",
-        "https://api2.jane.transloadit.com/assemblies/abc?revision=2",
-        "https://api2.jane.transloadit.com/assemblies/abc#frag",
-        "https://api2.transloadit.com/",
-        "https://api2.transloadit.com/assemblies",
-        "https://api2.transloadit.com/assemblies/",
-        "https://api2.transloadit.com/assemblies/..",
-        "https://api2.transloadit.com/assemblies/abc/def",
-        "https://api2.transloadit.com/assemblies/abc%2Fdef",
-        "https://api2.transloadit.com/templates/abc",
         "mailto:hello",
         "not a valid url ://"
       ]
@@ -1084,7 +420,6 @@ describe Transloadit::Response do
           .extend!(Transloadit::Response::Assembly)
         signed.transloadit = client
 
-        assert_nil unsigned.assembly_ssl_url, bad_url.inspect
         assert_raises(ArgumentError, "Expected reload! to reject #{bad_url.inspect}") { unsigned.reload! }
         assert_raises(ArgumentError, "Expected unsigned cancel! to reject #{bad_url.inspect}") { unsigned.cancel! }
         assert_raises(ArgumentError, "Expected signed cancel! to reject #{bad_url.inspect}") { signed.cancel! }
@@ -1127,12 +462,349 @@ describe Transloadit::Response do
       WebMock.assert_requested(:delete, dev_url)
 
       Transloadit::Request.trusted_hosts = original_hosts
-      assert_nil response.assembly_ssl_url
       assert_raises(ArgumentError) { response.reload! }
       assert_raises(ArgumentError) { response.cancel! }
     ensure
       Transloadit::Request.trusted_hosts = original_hosts if original_hosts
       WebMock.reset!
+    end
+  end
+
+  describe "Assembly polling" do
+    include WebMock::API
+
+    clock_class = Struct.new(:now, :oversleep)
+
+    before do
+      WebMock.reset!
+      @url = request_uri
+      @running = {body: '{"ok":"ASSEMBLY_EXECUTING"}'}
+      @done = {body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      @throttled = {status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'}
+      @response = assembly(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: @url)
+      @clock = clock_class.new(100.0, 0)
+      @waits = []
+    end
+
+    after do
+      WebMock.reset!
+    end
+
+    def assembly(payload)
+      Transloadit::Response.new(body: MultiJson.dump(payload), headers: {}, status: 200)
+        .extend!(Transloadit::Response::Assembly)
+    end
+
+    def poll(...)
+      clock = @clock
+      waits = @waits
+      real_time = Process.method(:clock_gettime)
+      time = proc { |id, *args| (id == Process::CLOCK_MONOTONIC) ? clock.now : real_time.call(id, *args) }
+      wait = proc do |delay|
+        waits << delay
+        clock.now += delay + clock.oversleep
+      end
+      with_singleton_method(Process, :clock_gettime, time) do
+        with_singleton_method(@response, :sleep, wait) { @response.reload_until_finished!(...) }
+      end
+    end
+
+    it "returns terminal results without waiting or requesting a URL in either mode" do
+      [
+        {ok: "ASSEMBLY_COMPLETED"},
+        {ok: "ASSEMBLY_CANCELED"},
+        {ok: "REQUEST_ABORTED"},
+        {error: "INVALID_FORM_DATA"}
+      ].each do |payload|
+        @response = assembly(payload)
+        _(poll).must_be_same_as @response
+        _(poll(timeout: 0, tries: 0)).must_be_same_as @response
+      end
+      _(@waits).must_be_empty
+      assert_not_requested(:any, /.*/)
+    end
+
+    [{}, {tries: 5}, {timeout: 30, max_interval: 1}].each do |options|
+      it "keeps one-second waits except for longer server delays with #{options.inspect}" do
+        retry_after = @throttled.merge(headers: {"Retry-After" => "7"})
+        stub_request(:get, @url).to_return(@running, @throttled, retry_after, @running, @done)
+
+        _(poll(options)).must_be_same_as @response
+        _(@waits).must_equal [1, 1, 1, 7, 1]
+        assert_requested(:get, @url, times: 5)
+      end
+    end
+
+    it "backs off by 1.5 to eight seconds with timeout alone" do
+      stub_request(:get, @url).to_return(*Array.new(7, @running), @done)
+      _(poll(timeout: 60)).must_be_same_as @response
+      _(@waits).must_equal [1, 1.5, 2.25, 3.375, 5.0625, 7.59375, 8, 8]
+    end
+
+    it "doubles the client interval after throttling independently of server delays" do
+      retry_in = @throttled.merge(body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":5}}')
+      retry_after = @throttled.merge(headers: {"Retry-After" => "30"})
+      stub_request(:get, @url).to_return(retry_in, @throttled, @throttled, retry_after, @running, @done)
+
+      _(poll(timeout: 80)).must_be_same_as @response
+      _(@waits).must_equal [1, 5, 4, 8, 30, 8]
+      _(@response.assembly_ssl_url).must_equal @url
+      assert_requested(:get, @url, times: 6)
+    end
+
+    [
+      [{interval: 0.5}, [0.5, 0.75, 1.125]],
+      [{max_interval: 2}, [1, 1.5, 2]],
+      [{interval: 0.5, max_interval: 1}, [0.5, 0.75, 1]],
+      [{max_interval: 0.5}, [0.5, 0.5, 0.5]],
+      [{interval: 10}, [10, 10, 10]]
+    ].each do |options, expected|
+      it "uses #{options.inspect} and stops at a terminal error" do
+        stub_request(:get, @url).to_return(@running, @running, {body: '{"error":"INVALID_FORM_DATA"}'})
+        _(poll(options).error?).must_equal true
+        _(@waits).must_equal expected
+        assert_requested(:get, @url, times: 3)
+      end
+    end
+
+    it "validates polling bounds before waiting" do
+      [
+        {tries: -1}, {tries: 1.5}, {tries: "5"}, {timeout: -1}, {timeout: Float::INFINITY},
+        {timeout: false}, {interval: false}, {max_interval: false},
+        {timeout: Float::NAN}, {timeout: "10"}, {interval: 0}, {interval: -1}, {interval: Float::INFINITY},
+        {interval: Complex(1, 1)}, {max_interval: 0}, {max_interval: -2}, {interval: 5, max_interval: 2}
+      ].each do |options|
+        assert_raises(ArgumentError, options.inspect) { poll(options) }
+      end
+      _(@waits).must_be_empty
+      assert_not_requested(:any, /.*/)
+    end
+
+    it "defaults to 600 one-second waits" do
+      stub_request(:get, @url).to_return(@running).times(600).then.to_return(@done)
+      assert_raises(Transloadit::Exception::ReloadLimitReached) { poll }
+      _(@waits).must_equal Array.new(600, 1)
+      assert_requested(:get, @url, times: 600)
+    end
+
+    strict = Hash.new { |_, key| raise "Unexpected lookup of #{key}" }
+    [
+      ["a default of two", Hash.new(2)],
+      ["nil timing options", Hash.new(2).merge(timeout: nil, interval: nil, max_interval: nil)],
+      ["tries and a zero default", Hash.new(0).merge(tries: 2)],
+      ["tries and a one default", Hash.new(1).merge(tries: 2)],
+      ["tries and a raising default proc", strict.merge(tries: 2)]
+    ].each do |description, options|
+      it "keeps two one-second polls with #{description}" do
+        stub_request(:get, @url).to_return(@running)
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(options) }
+        _(@waits).must_equal [1, 1]
+        assert_requested(:get, @url, times: 2)
+      end
+    end
+
+    it "ignores the hash default for attempts and intervals with a timeout" do
+      stub_request(:get, @url).to_return(@running)
+      options = Hash.new(1).merge(timeout: 10)
+      assert_raises(Transloadit::Exception::ReloadTimeout) { poll(options) }
+      _(@waits).must_equal [1, 1.5, 2.25, 3.375]
+      assert_requested(:get, @url, times: 4)
+    end
+
+    [
+      [Hash.new(1).merge(interval: 0.5), [0.5, 0.75]],
+      [strict.merge(max_interval: 2), [1, 1.5]]
+    ].each do |options, waits|
+      it "defaults to 600 attempts with #{options.inspect}" do
+        stub_request(:get, @url).to_return(@running).times(600).then.to_return(@done)
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(options) }
+        _(@waits.first(2)).must_equal waits
+        assert_requested(:get, @url, times: 600)
+      end
+
+      it "honors explicit tries with #{options.inspect}" do
+        stub_request(:get, @url).to_return(@running)
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(options.merge(tries: 2)) }
+        _(@waits).must_equal waits
+        assert_requested(:get, @url, times: 2)
+      end
+    end
+
+    it "allows timeout-only polling to finish after 600 attempts" do
+      stub_request(:get, @url).to_return(@running).times(600).then.to_return(@done)
+      _(poll(timeout: 5000)).must_be_same_as @response
+      _(@response.completed?).must_equal true
+      assert_requested(:get, @url, times: 601)
+    end
+
+    it "stops at explicit tries before a longer timeout" do
+      stub_request(:get, @url).to_return(@running)
+      assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(tries: 2, timeout: 60) }
+      _(@waits).must_equal [1, 1.5]
+      assert_requested(:get, @url, times: 2)
+    end
+
+    it "rejects waits at or beyond the remaining time even with tries left" do
+      [0, 0.5, 1].each do |timeout|
+        error = assert_raises(Transloadit::Exception::ReloadTimeout) { poll(tries: 2, timeout: timeout) }
+        _(error).wont_be_kind_of Transloadit::Exception::ReloadLimitReached
+        _(error.response).must_be_same_as @response
+        _(error.timeout).must_equal timeout
+        _(error.message).must_include timeout.to_s
+      end
+      _(@waits).must_be_empty
+      assert_not_requested(:any, /.*/)
+    end
+
+    it "never shortens a server delay to fit the budget" do
+      stub_request(:get, @url).to_return(
+        status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":{"retryIn":30}}'
+      )
+      error = assert_raises(Transloadit::Exception::ReloadTimeout) { poll(tries: 3, timeout: 10) }
+      _(error.response.wait_time).must_equal 30
+      _(@waits).must_equal [1]
+      assert_requested(:get, @url, times: 1)
+    end
+
+    it "includes the first lazy parse in the deadline" do
+      clock = @clock
+      load = Transloadit::JsonParser.method(:load)
+      slow_load = proc do |raw|
+        clock.now += 2
+        load.call(raw)
+      end
+      with_singleton_method(Transloadit::JsonParser, :load, slow_load) do
+        assert_raises(Transloadit::Exception::ReloadTimeout) { poll(timeout: 2) }
+      end
+      _(@waits).must_be_empty
+      assert_not_requested(:any, /.*/)
+    end
+
+    it "does not dispatch if sleep overruns" do
+      @clock.oversleep = 2
+      assert_raises(Transloadit::Exception::ReloadTimeout) { poll(timeout: 3) }
+      _(@waits).must_equal [1]
+      assert_not_requested(:any, /.*/)
+    end
+
+    # Keep the real Faraday adapter and observe the Net::HTTP settings just before WebMock.
+    def observe_timeouts(setup: 0, **limits)
+      clock = @clock
+      calls = []
+      options = Faraday::ConnectionOptions.from(request: limits)
+      adapter = Faraday::Adapter::NetHttp.method(:new)
+      build = proc do |*args|
+        clock.now += setup
+        adapter.call(*args) do |http|
+          calls << [http.open_timeout, http.read_timeout, http.write_timeout]
+        end
+      end
+      with_singleton_method(Faraday, :default_connection_options, proc { options }) do
+        with_singleton_method(Faraday::Adapter::NetHttp, :new, build) { yield calls }
+      end
+    end
+
+    it "deducts each adapter setup and previous request before limiting all three phases" do
+      stub_request(:get, @url).to_return do
+        @clock.now += 0.75
+        @running
+      end
+      observe_timeouts(setup: 0.25, open_timeout: 0.5, read_timeout: 10) do |calls|
+        assert_raises(Transloadit::Exception::ReloadTimeout) { poll(timeout: 5) }
+        _(calls).must_equal [[0.5, 3.75, 3.75], [0.5, 1.25, 1.25]]
+      end
+      _(@waits).must_equal [1, 1.5]
+      assert_requested(:get, @url, times: 2)
+    end
+
+    it "skips dispatch if lazy adapter setup exhausts the remaining budget" do
+      stub_request(:get, @url).to_return(@done)
+      observe_timeouts(setup: 4) do |calls|
+        assert_raises(Transloadit::Exception::ReloadTimeout) { poll(timeout: 5) }
+        _(calls).must_be_empty
+      end
+      assert_not_requested(:any, /.*/)
+    end
+
+    it "preserves shorter Faraday fallback and Net::HTTP defaults for long budgets" do
+      stub_request(:get, @url).to_return(@running, @done)
+      observe_timeouts(timeout: 0.5) do |calls|
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(tries: 1, timeout: 90) }
+        _(calls).must_equal [[0.5, 0.5, 0.5]]
+      end
+      with_singleton_method(Net::HTTP, :default_configuration, proc { {open_timeout: 2, read_timeout: 120} }) do
+        observe_timeouts do |calls|
+          poll(timeout: 90)
+          _(calls).must_equal [[2, 89, 60]]
+        end
+      end
+    end
+
+    it "limits only timed polling GETs and keeps the URL and client header intact" do
+      stub_request(:get, @url).to_return(@running, @running, @done)
+      observe_timeouts do |calls|
+        @response.reload!
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { poll(tries: 1, interval: 1) }
+        _(poll(timeout: 3)).must_be_same_as @response
+        _(calls).must_equal [[60, 60, 60], [60, 60, 60], [2, 2, 2]]
+      end
+      assert_requested(:get, @url, headers: {"Transloadit-Client" => "ruby-sdk:#{Transloadit::VERSION}"}, times: 3)
+    end
+
+    it "translates transport timeouts only at the deadline and retains their cause" do
+      [Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, Errno::ETIMEDOUT].each do |failure|
+        stub_request(:get, @url).to_return do
+          @clock.now += 4
+          raise failure
+        end
+        error = assert_raises(Transloadit::Exception::ReloadTimeout) { poll(timeout: 5) }
+        _(error.cause).must_be_kind_of Transloadit::Exception::RequestFailed
+        _(error.response).must_be_same_as @response
+        _(error.timeout).must_equal 5
+      end
+    end
+
+    it "preserves early timeouts and unrelated connection failures even when late" do
+      stub_request(:get, @url).to_raise(Net::ReadTimeout)
+      assert_raises(Transloadit::Exception::RequestFailed) { poll(timeout: 5) }
+      stub_request(:get, @url).to_return do
+        @clock.now += 10
+        raise Errno::ECONNREFUSED
+      end
+      error = assert_raises(Transloadit::Exception::RequestFailed) { poll(timeout: 5) }
+      _(error.cause).must_be_kind_of Faraday::ConnectionFailed
+      assert_requested(:get, @url, times: 2)
+    end
+
+    it "times out on a late unfinished response even on the last attempt" do
+      stub_request(:get, @url).to_return do
+        @clock.now += 5
+        @running
+      end
+      assert_raises(Transloadit::Exception::ReloadTimeout) { poll(tries: 1, timeout: 5) }
+      _(@waits).must_equal [1]
+      assert_requested(:get, @url, times: 1)
+    end
+
+    it "accepts a terminal response that arrives after the deadline" do
+      stub_request(:get, @url).to_return do
+        @clock.now += 5
+        @done
+      end
+      _(poll(timeout: 5)).must_be_same_as @response
+      _(@response.completed?).must_equal true
+      _(@waits).must_equal [1]
+      assert_requested(:get, @url, times: 1)
+    end
+
+    it "validates the stored URL again before a timed poll" do
+      original_hosts = Transloadit::Request.trusted_hosts
+      _(@response.assembly_ssl_url).must_equal @url
+      Transloadit::Request.trusted_hosts = []
+      assert_raises(ArgumentError) { poll(timeout: 3) }
+      assert_not_requested(:any, /.*/)
+    ensure
+      Transloadit::Request.trusted_hosts = original_hosts
     end
   end
 

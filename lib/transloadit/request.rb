@@ -33,18 +33,6 @@ class Transloadit::Request
   # The HMAC algorithm used for calculation request signatures.
   HMAC_ALGORITHM = OpenSSL::Digest.new("sha384")
 
-  # Default Net::HTTP open/read/write timeout when Faraday options are unset.
-  DEFAULT_TRANSPORT_TIMEOUT = 60
-
-  # Faraday builds the adapter and request environment after the GET block.
-  # Check the polling budget in the last middleware before dispatch.
-  class PollDeadline < Faraday::Middleware
-    def on_request(env)
-      options[:apply_timeout].call(env.request)
-    end
-  end
-  private_constant :PollDeadline
-
   class << self
     # @return [Array<String>] frozen list of trusted host patterns for absolute API URLs
     def trusted_hosts
@@ -237,9 +225,6 @@ class Transloadit::Request
   # @return [String] the authentication secret to sign the request with
   attr_accessor :secret
 
-  # @return [Numeric, nil] optional per-request transport timeout in seconds
-  attr_reader :timeout
-
   #
   # Prepares a request against an endpoint URL, optionally with an encryption
   # secret. Relative paths resolve against {API_ENDPOINT}. Absolute URLs must
@@ -248,15 +233,11 @@ class Transloadit::Request
   # @param [String, URI] url the API path or absolute HTTPS endpoint
   # @param [String, nil] secret an optional secret with which to sign the request
   # @param [Enumerable<String>, nil] trusted_hosts optional per-request trusted host list
-  # @param [Numeric, nil] timeout an optional per-request timeout bound in seconds
-  # @param [Proc, nil] remaining_time returns the remaining polling budget in seconds
   #
-  def initialize(url, secret = nil, trusted_hosts: nil, timeout: nil, remaining_time: nil)
+  def initialize(url, secret = nil, trusted_hosts: nil)
     @trusted_hosts = trusted_hosts.nil? ? nil : self.class.send(:_normalize_trusted_hosts, trusted_hosts)
     self.url = url
     self.secret = secret
-    @timeout = _validate_timeout(timeout)
-    @remaining_time = remaining_time
   end
 
   #
@@ -266,11 +247,9 @@ class Transloadit::Request
   # @param  [Hash] params additional query parameters
   # @return [Transloadit::Response] the response
   #
-  def get(params = {}, &_ignored)
+  def get(params = {})
     request! do
-      api.get(@url.path + to_query(params), nil, API_HEADERS) do |request|
-        _apply_request_timeout(request)
-      end
+      api.get(@url.path + to_query(params), nil, API_HEADERS)
     end
   end
 
@@ -286,7 +265,6 @@ class Transloadit::Request
       api.delete(@url.path) do |request|
         request.headers.update(API_HEADERS)
         request.body = to_payload(payload)
-        _apply_request_timeout(request)
       end
     end
   end
@@ -300,9 +278,7 @@ class Transloadit::Request
   #
   def post(payload = {})
     request! do
-      api.post(@url.path, to_payload(payload), API_HEADERS) do |request|
-        _apply_request_timeout(request)
-      end
+      api.post(@url.path, to_payload(payload), API_HEADERS)
     end
   end
 
@@ -315,9 +291,7 @@ class Transloadit::Request
   #
   def put(payload = {})
     request! do
-      api.put(@url.path, to_payload(payload), API_HEADERS) do |request|
-        _apply_request_timeout(request)
-      end
+      api.put(@url.path, to_payload(payload), API_HEADERS)
     end
   end
 
@@ -367,7 +341,6 @@ class Transloadit::Request
     Faraday.new(url: base_url) do |connection|
       connection.request :multipart
       connection.request :url_encoded
-      connection.use PollDeadline, apply_timeout: method(:_cap_timeouts) if @remaining_time
       connection.adapter Faraday.default_adapter
     end
   end
@@ -469,44 +442,5 @@ class Transloadit::Request
   #
   def signature(params)
     "sha384:" + self.class._hmac(secret, params) if secret.to_s.length > 0
-  end
-
-  private
-
-  def _validate_timeout(value)
-    return nil if value.nil?
-
-    unless value.is_a?(Numeric) && value.real? && value.finite? && value > 0
-      raise ArgumentError, "timeout must be a positive number"
-    end
-
-    value
-  end
-
-  def _apply_request_timeout(request)
-    return unless timeout || @remaining_time
-
-    if @remaining_time
-      return if api.builder.handlers.include?(PollDeadline)
-
-      # A custom connection can supply its own stack. Build it before
-      # measuring the budget without modifying its middleware.
-      api.builder.app
-    end
-    _cap_timeouts(request.options)
-  end
-
-  def _cap_timeouts(options)
-    fallback = options.timeout
-    net_http = defined?(Faraday::Adapter::NetHttp) && api.builder.adapter.klass <= Faraday::Adapter::NetHttp
-    defaults = Net::HTTP.default_configuration if net_http && Net::HTTP.respond_to?(:default_configuration)
-
-    limit = @remaining_time ? [timeout, @remaining_time.call].compact.min : timeout
-    options.timeout = [fallback, limit].compact.min
-    %i[open_timeout read_timeout write_timeout].each do |phase|
-      existing = options[phase] || fallback
-      existing ||= (defaults || {}).fetch(phase, DEFAULT_TRANSPORT_TIMEOUT) if net_http
-      options[phase] = [existing, limit].compact.min
-    end
   end
 end

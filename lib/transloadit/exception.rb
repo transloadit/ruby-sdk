@@ -49,34 +49,18 @@ module Transloadit::Exception
     end
   end
 
-  #
-  # Exception raised when Response#reload_until_finished! exceeds the :timeout deadline.
-  #
+  # The polling budget expired or cannot accommodate the next wait.
   class ReloadTimeout < StandardError
-    # @return [Transloadit::Response, nil] the most recent Assembly response
-    attr_reader :response
+    attr_reader :response, :timeout
 
-    # @return [Numeric, nil] the configured timeout in seconds
-    attr_reader :timeout
-
-    def initialize(message = nil, response: nil, timeout: nil)
+    def initialize(response, timeout)
       @response = response
       @timeout = timeout
-      super(message || default_message)
-    end
-
-    private
-
-    def default_message
-      if timeout
-        "reload_until_finished! exceeded timeout of #{timeout} seconds. This is not a rate limit and you may continue to poll for updates."
-      else
-        "reload_until_finished! exceeded timeout. This is not a rate limit and you may continue to poll for updates."
-      end
+      super("reload_until_finished! cannot continue within the #{timeout}-second timeout")
     end
   end
 
-  # Raised for invalid JSON or when polling finds no usable Assembly status.
+  # Exception raised when an API response does not contain valid JSON.
   # It remains a MultiJson::ParseError so existing rescue clauses keep working;
   # +data+ and +raw_body+ both return the original body.
   class InvalidResponse < MultiJson::ParseError
