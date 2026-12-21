@@ -256,6 +256,50 @@ describe Transloadit::Response do
       WebMock.reset!
     end
 
+    it "must fall back to a numeric Retry-After header for status rate limits" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        {status: 429, headers: {"Retry-After" => "7"},
+         body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'},
+        {status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}'}
+      )
+      delays = []
+
+      with_singleton_method(@response, :sleep, proc { |delay| delays << delay }) do
+        @response.reload_until_finished!(tries: 2)
+      end
+
+      _(delays).must_equal [1, 7]
+      _(@response.completed?).must_equal true
+    ensure
+      WebMock.reset!
+    end
+
+    it "must ignore Retry-After dates and malformed retryIn values" do
+      response = Transloadit::Response.new(
+        body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED","info":"unavailable"}',
+        headers: {"Retry-After" => "Wed, 21 Oct 2026 07:28:00 GMT"}, status: 429
+      ).extend!(Transloadit::Response::Assembly)
+
+      _(response.wait_time).must_equal 0
+    end
+
+    it "must cancel at the original URL after a status rate limit" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(
+        status: 429, body: '{"error":"ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"}'
+      )
+      WebMock.stub_request(:delete, request_uri).to_return(body: '{"ok":"ASSEMBLY_CANCELED"}')
+
+      @response.reload!
+      @response.cancel!
+
+      _(@response.canceled?).must_equal true
+      WebMock.assert_requested(:delete, request_uri)
+    ensure
+      WebMock.reset!
+    end
+
     it "must reject a reload without a status URL before making a request" do
       response = Transloadit::Response.new(body: "{}", headers: {}, status: 200)
         .extend!(Transloadit::Response::Assembly)

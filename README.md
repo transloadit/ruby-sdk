@@ -166,7 +166,8 @@ response.reload_until_finished! tries: 300 # default is 600
 
 Assembly status rate limits are temporary polling errors. `reload_until_finished!`
 keeps polling the original status URL and waits at least the server’s `info.retryIn`
-seconds before retrying. The `tries` limit still applies. A status rate limit does
+seconds (or a numeric `Retry-After` header) before retrying. `cancel!` also keeps
+using the original status URL. The `tries` limit still applies. A status rate limit does
 not make `finished?` return `true`; `status_rate_limit?` identifies this response.
 
 In general, you use hash accessor syntax to query any direct attribute from

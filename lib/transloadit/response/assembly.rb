@@ -9,7 +9,7 @@ module Transloadit::Response::Assembly
   end
 
   def cancel!
-    replace Transloadit::Request.new(self["assembly_ssl_url"]).delete
+    replace Transloadit::Request.new(assembly_ssl_url).delete
   end
 
   def aborted?
@@ -52,8 +52,15 @@ module Transloadit::Response::Assembly
     self["error"] == "ASSEMBLY_STATUS_FETCHING_RATE_LIMIT_REACHED"
   end
 
+  # Seconds to wait before retrying: the API's info.retryIn, else a numeric
+  # Retry-After header, else 0.
   def wait_time
-    self["info"]&.fetch("retryIn", 0) || 0
+    info = self["info"]
+    retry_in = info["retryIn"] if info.is_a?(Hash)
+    return retry_in if retry_in.is_a?(Numeric) && retry_in >= 0
+
+    retry_after = headers[:retry_after].to_s.strip
+    retry_after.match?(/\A\d+\z/) ? retry_after.to_i : 0
   end
 
   def replace(other)
