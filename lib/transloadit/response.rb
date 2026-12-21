@@ -48,7 +48,7 @@ class Transloadit::Response
       raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: @raw_body)
     end
 
-    @body = MultiJson.load(@raw_body)
+    @body = Transloadit::JsonParser.load(@raw_body)
   rescue MultiJson::ParseError => error
     raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: @raw_body), cause: error
   end
