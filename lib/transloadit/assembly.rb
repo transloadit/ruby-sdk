@@ -76,9 +76,9 @@ class Transloadit::Assembly < Transloadit::ApiModel
 
     trials = options[:tries] || DEFAULT_TRIES
     (1..trials).each do |trial|
-      response = _do_request(
+      response = _assembly_response(_do_request(
         "/assemblies", params, "post", extra_params
-      ).extend!(Transloadit::Response::Assembly)
+      ))
 
       return response unless response.rate_limit?
 
@@ -109,7 +109,7 @@ class Transloadit::Assembly < Transloadit::ApiModel
   # @param [String]     id    id of the desired assembly
   #
   def get(id)
-    _do_request("/assemblies/#{id}").extend!(Transloadit::Response::Assembly)
+    _assembly_response(_do_request("/assemblies/#{id}"))
   end
 
   #
@@ -119,7 +119,7 @@ class Transloadit::Assembly < Transloadit::ApiModel
   #
   def replay(id, params = {})
     params[:wait] = false
-    _do_request("/assemblies/#{id}/replay", params, "post").extend!(Transloadit::Response::Assembly)
+    _assembly_response(_do_request("/assemblies/#{id}/replay", params, "post"))
   end
 
   #
@@ -153,6 +153,12 @@ class Transloadit::Assembly < Transloadit::ApiModel
   end
 
   private
+
+  def _assembly_response(response)
+    response.extend!(Transloadit::Response::Assembly)
+    response.transloadit = transloadit
+    response
+  end
 
   # Legacy fields may contain both named IOs and metadata. Only metadata belongs
   # in the signed JSON; the IOs remain supported as uploads throughout v4.

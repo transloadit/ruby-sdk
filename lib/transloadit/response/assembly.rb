@@ -1,6 +1,10 @@
 require "transloadit"
+require "securerandom"
 
 module Transloadit::Response::Assembly
+  # @return [Transloadit, nil] the client used to authenticate Assembly actions
+  attr_accessor :transloadit
+
   def reload!
     url = assembly_ssl_url
     raise ArgumentError, "Assembly response does not include a status URL" if url.nil? || url.empty?
@@ -9,7 +13,13 @@ module Transloadit::Response::Assembly
   end
 
   def cancel!
-    replace Transloadit::Request.new(assembly_ssl_url).delete
+    return replace Transloadit::Request.new(assembly_ssl_url).delete unless transloadit
+
+    auth = transloadit.to_hash
+    # Separate cancellation attempts must not produce the same signed payload.
+    auth[:nonce] = SecureRandom.uuid unless transloadit.secret.to_s.empty?
+    replace Transloadit::Request.new(assembly_ssl_url, transloadit.secret)
+      .delete(params: {auth: auth})
   end
 
   def aborted?
