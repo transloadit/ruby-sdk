@@ -77,7 +77,7 @@ describe Transloadit::Template do
 
         assert_requested(:put, url) do |req|
           values = values_from_post_body(req.body)
-          data = MultiJson.load(values["params"])
+          data = JSON.parse(values["params"])
           _(data["name"]).must_equal "foo"
           _(data["template"]["key"]).must_equal "value"
         end
