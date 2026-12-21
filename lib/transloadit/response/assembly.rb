@@ -34,7 +34,7 @@ module Transloadit::Response::Assembly
   end
 
   def error?
-    !_field("error").nil?
+    _status_code?(_field("error"))
   end
 
   def executing?
@@ -149,11 +149,12 @@ module Transloadit::Response::Assembly
 
   private
 
+  def _status_code?(value)
+    value.is_a?(String) && value.match?(/[^[:space:]]/)
+  end
+
   def _poll_finished?
-    %w[ok error].each do |name|
-      value = _field(name)
-      return finished? if value.is_a?(String) && value.match?(/[^[:space:]]/)
-    end
+    return finished? if _status_code?(_field("ok")) || error?
 
     raise Transloadit::Exception::InvalidResponse.new(status: status, raw_body: raw_body)
   end

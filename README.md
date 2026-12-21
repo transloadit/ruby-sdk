@@ -191,7 +191,8 @@ A status rate limit (`status_rate_limit?`) leaves `finished?` false. Before retr
 the SDK waits at least the server's `info.retryIn` seconds, falling back to a
 numeric `Retry-After` header. This wait can exceed `max_interval:`. Polling raises
 `Transloadit::Exception::InvalidResponse` if neither `ok` nor `error` contains a
-nonblank string, even when the body is valid JSON.
+nonblank string, even when the body is valid JSON. While an Assembly is executing,
+a blank or non-string `error` field does not stop polling.
 
 In general, you use hash accessor syntax to query any direct attribute from
 the [response](https://transloadit.com/docs/api/#assembly-status-response).

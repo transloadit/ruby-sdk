@@ -512,6 +512,25 @@ describe Transloadit::Response do
       WebMock.reset!
     end
 
+    it "keeps polling an executing Assembly when the error field has no status code" do
+      WebMock.reset!
+      WebMock.stub_request(:get, request_uri).to_return(body: '{"ok":"ASSEMBLY_COMPLETED"}')
+      [false, "", "  "].each do |placeholder|
+        response = Transloadit::Response.new(
+          body: MultiJson.dump(ok: "ASSEMBLY_EXECUTING", error: placeholder, assembly_ssl_url: request_uri),
+          headers: {}, status: 200
+        ).extend!(Transloadit::Response::Assembly)
+        _(response.error?).must_equal false
+        with_singleton_method(response, :sleep, proc { |_delay| }) do
+          _(response.reload_until_finished!(tries: 1)).must_be_same_as response
+        end
+        _(response.completed?).must_equal true
+      end
+      WebMock.assert_requested(:get, request_uri, times: 3)
+    ensure
+      WebMock.reset!
+    end
+
     it "must stop immediately on terminal assembly errors without retrying" do
       WebMock.reset!
       WebMock.stub_request(:get, request_uri).to_return(
