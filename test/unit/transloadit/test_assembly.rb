@@ -376,6 +376,35 @@ describe Transloadit::Assembly do
       _(nonces.uniq.length).must_equal 2
     end
 
+    it "must raise InvalidResponse when a signed cancellation returns invalid JSON" do
+      client = Transloadit.new(key: "workspace-key", secret: "workspace-secret")
+      endpoint = "https://api2-jane.transloadit.com/assemblies/assembly-id"
+      status = MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: endpoint)
+      stub_request(:get, "https://api2.transloadit.com/assemblies/assembly-id").to_return(body: status)
+      stub_request(:delete, endpoint).to_return(
+        {status: 502, body: "<html>upstream failure</html>"},
+        {status: 200, body: '{"ok":"ASSEMBLY_CANCELED"}'}
+      )
+
+      response = client.assembly.get("assembly-id")
+      _(response.executing?).must_equal true
+      response.cancel!
+
+      error = assert_raises(Transloadit::Exception::InvalidResponse) { response.canceled? }
+      _(error.status).must_equal 502
+      _(error.message).wont_include "upstream failure"
+
+      # The retained status URL and client still allow a signed retry.
+      response.cancel!
+      _(response.canceled?).must_equal true
+      assert_requested(:delete, endpoint, times: 2) do |request|
+        fields = URI.decode_www_form(request.body).to_h
+        _(fields.fetch("signature")).must_equal(
+          "sha384:" + OpenSSL::HMAC.hexdigest("SHA384", client.secret, fields.fetch("params"))
+        )
+      end
+    end
+
     it "must include the client key without a signature when no secret was configured" do
       endpoint = "https://api2-jane.transloadit.com/assemblies/assembly-id"
       status = MultiJson.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: endpoint)
