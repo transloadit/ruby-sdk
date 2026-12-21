@@ -1,6 +1,5 @@
 require "test_helper"
 require "multi_json"
-require "pathname"
 require "rbconfig"
 require "tmpdir"
 
