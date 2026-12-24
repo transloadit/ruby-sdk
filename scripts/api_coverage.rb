@@ -60,7 +60,7 @@ module ApiCoverage
   NO_REQUEST = {
     "reads or writes a local attribute" => %w[
       Transloadit#duration Transloadit#duration= Transloadit#key Transloadit#key= Transloadit#max_size
-      Transloadit#max_size= Transloadit#secret Transloadit#secret= Transloadit::ApiModel#options
+      Transloadit#max_size= Transloadit#request_options Transloadit#secret Transloadit#secret= Transloadit::ApiModel#options
       Transloadit::ApiModel#options= Transloadit::ApiModel#transloadit
       Transloadit::Exception::InvalidResponse#raw_body Transloadit::Exception::InvalidResponse#status
       Transloadit::Exception::RateLimitReached#response Transloadit::Exception::ReloadTimeout#response
@@ -76,7 +76,7 @@ module ApiCoverage
       Transloadit::ApiModel#to_json Transloadit::Assembly#steps Transloadit::Assembly#to_hash
       Transloadit::Exception::ReloadLimitReached#message Transloadit::Request#inspect
       Transloadit::Response#inspect Transloadit::Step#inspect Transloadit::Step#to_hash
-      Transloadit::Step#to_json Transloadit::Step#use
+      Transloadit::Request._normalize_request_options Transloadit::Step#to_json Transloadit::Step#use
     ],
     "signs or verifies data locally" => %w[
       Transloadit#signed_assembly_params Transloadit#signed_smart_cdn_url Transloadit#verify_notification!
