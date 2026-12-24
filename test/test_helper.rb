@@ -17,6 +17,8 @@ require "transloadit"
 require "vcr"
 require "open3"
 require "json"
+require "faraday"
+require "socket"
 
 VCR.configure do |c|
   c.cassette_library_dir = "test/fixtures/cassettes"
@@ -98,3 +100,45 @@ module SingletonMethodOverrideHelpers
 end
 
 Minitest::Test.include(SingletonMethodOverrideHelpers)
+
+module RequestTargetHelpers
+  # Records the raw request lines at a local server, because WebMock normalizes URLs.
+  # Returns the verb, the path without its query, and the origin that was requested.
+  def request_targets
+    targets = []
+    origin = nil
+    server = TCPServer.new("127.0.0.1", 0)
+    thread = Thread.new do
+      loop do
+        socket = server.accept
+        verb, target = socket.gets.split(" ")
+        targets << [verb, target.split("?", 2).first, origin]
+        length = 0
+        while (line = socket.gets.chomp) != ""
+          length = line[/\d+/].to_i if line.match?(/\Acontent-length:/i)
+        end
+        socket.read(length)
+        socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        socket.close
+      end
+    end
+
+    original = Faraday.method(:new)
+    local = lambda do |url:, **options, &block|
+      origin = url
+      original.call(url: "http://127.0.0.1:#{server.addr[1]}", **options, &block)
+    end
+    VCR.turned_off do
+      WebMock.allow_net_connect!
+      with_singleton_method(Faraday, :new, local) { yield }
+    ensure
+      WebMock.disable_net_connect!
+    end
+    targets
+  ensure
+    thread&.kill
+    server&.close
+  end
+end
+
+Minitest::Test.include(RequestTargetHelpers)
