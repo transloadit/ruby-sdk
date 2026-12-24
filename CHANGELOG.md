@@ -1,6 +1,8 @@
 ### Unreleased
 
-- IDs are now escaped in request addresses.
+### 5.0.1 / 2026-12-28
+
+- IDs are now escaped in request addresses. An empty ID, `.` and `..` raise an `ArgumentError`. Pass IDs unescaped: an ID that you escaped yourself is now escaped twice.
 
 ### 5.0.0 / 2026-12-21
 
