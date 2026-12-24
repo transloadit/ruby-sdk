@@ -1,5 +1,7 @@
 ### Unreleased
 
+- IDs are now escaped in request addresses.
+
 ### 4.2.2 / 2026-12-17
 
 - Fix response and notification decoding with JSON 3 on Ruby 3.1. Applications no longer need to pin JSON below 3 for the SDK.

@@ -109,7 +109,7 @@ class Transloadit::Assembly < Transloadit::ApiModel
   # @param [String]     id    id of the desired assembly
   #
   def get(id)
-    _do_request("/assemblies/#{id}").extend!(Transloadit::Response::Assembly)
+    _do_request("/assemblies/#{Transloadit::Request._escape_path_segment(id)}").extend!(Transloadit::Response::Assembly)
   end
 
   #
@@ -119,7 +119,7 @@ class Transloadit::Assembly < Transloadit::ApiModel
   #
   def replay(id, params = {})
     params[:wait] = false
-    _do_request("/assemblies/#{id}/replay", params, "post").extend!(Transloadit::Response::Assembly)
+    _do_request("/assemblies/#{Transloadit::Request._escape_path_segment(id)}/replay", params, "post").extend!(Transloadit::Response::Assembly)
   end
 
   #
@@ -136,7 +136,7 @@ class Transloadit::Assembly < Transloadit::ApiModel
   # @param [Hash]        params     additional POST data to submit with the request
   #
   def replay_notification(id, params = {})
-    _do_request("/assembly_notifications/#{id}/replay", params, "post")
+    _do_request("/assembly_notifications/#{Transloadit::Request._escape_path_segment(id)}/replay", params, "post")
   end
 
   #

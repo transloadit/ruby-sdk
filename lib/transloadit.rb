@@ -146,9 +146,11 @@ class Transloadit
   #   defaults to current year if not specified.
   #
   def bill(month = Date.today.month, year = Date.today.year)
+    raise ArgumentError, "month is required" if month.nil?
+
     # convert month to 2 digit format
     month = format "%02d", month
-    path = "bill/#{year}-#{month}"
+    path = "bill/#{Transloadit::Request._escape_path_segment(year)}-#{Transloadit::Request._escape_path_segment(month)}"
 
     Transloadit::Request.new(path, secret).get({auth: to_hash})
   end
