@@ -1,6 +1,7 @@
 ### Unreleased
 
 - IDs are now escaped in request addresses.
+- `reload!`, `reload_until_finished!` and `cancel!` now only request Assembly URLs at the Transloadit API. Signed requests to a full URL now need HTTPS at a subdomain of `transloadit.com`. Add other hosts to `Transloadit::Request.trusted_hosts`.
 
 ### 4.2.2 / 2026-12-17
 

@@ -1,7 +1,7 @@
 require "test_helper"
 
 describe Transloadit::Response do
-  request_uri = "https://api2.jane.transloadit.com/assemblies/76fe5df1c93a0a530f3e583805cf98b4"
+  request_uri = "https://api2-jane.transloadit.com/assemblies/76fe5df1c93a0a530f3e583805cf98b4"
 
   it "must allow initialization" do
     response = Transloadit::Response.new(body: "{}", headers: {}, status: 200)

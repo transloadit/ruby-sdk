@@ -563,6 +563,21 @@ transloadit.assembly(:tries => 2).create! open('/PATH/TO/FILE.mpg')
 transloadit.assembly(:tries => 0).create! open('/PATH/TO/FILE.mpg')
 ```
 
+### 12. Using your own API server or proxy
+
+`reload!`, `reload_until_finished!` and `cancel!` only request Assembly URLs at
+the Transloadit API, and `Transloadit::Request` only signs requests to full URLs
+at subdomains of `transloadit.com`. Others raise an `ArgumentError`. If you use
+your own server, add its host, with the port if that is not 443. It needs HTTPS:
+
+```ruby
+Transloadit::Request.trusted_hosts += ["api2.example.test:8443"]
+```
+
+`Transloadit::Request.reset_trusted_hosts!` restores the default,
+`["*.transloadit.com"]`. For a single request, pass `trusted_hosts:` to
+`Transloadit::Request.new`. Version 5 has the same setting.
+
 ## Example
 
 A small sample tutorials of using the Transloadit Ruby SDK to optimize an image, encode MP3 audio, add ID3 tags,

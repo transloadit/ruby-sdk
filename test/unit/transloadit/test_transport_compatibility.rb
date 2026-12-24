@@ -14,7 +14,7 @@ describe "Faraday transport compatibility" do
   end
 
   it "sends signed GET parameters and the client header to a selected host" do
-    endpoint = "https://api2.example.test/assemblies/assembly-id"
+    endpoint = "https://api2-jane.transloadit.com/assemblies/assembly-id"
     stub_request(:get, /\A#{Regexp.escape(endpoint)}/)
       .to_return(status: 200, body: '{"ok":"ASSEMBLY_COMPLETED"}')
 
