@@ -30,6 +30,9 @@ class Transloadit::Request
   # The default headers to send to the API.
   API_HEADERS = {"Transloadit-Client" => "ruby-sdk:#{Transloadit::VERSION}"}
 
+  # The timeouts, in seconds, accepted as +request_options+.
+  REQUEST_OPTIONS = %i[timeout open_timeout read_timeout write_timeout].freeze
+
   # The HMAC algorithm used for calculation request signatures.
   HMAC_ALGORITHM = OpenSSL::Digest.new("sha384")
 
@@ -233,9 +236,11 @@ class Transloadit::Request
   # @param [String, URI] url the API path or absolute HTTPS endpoint
   # @param [String, nil] secret an optional secret with which to sign the request
   # @param [Enumerable<String>, nil] trusted_hosts optional per-request trusted host list
+  # @param [Hash, nil] request_options optional timeouts in seconds; see {REQUEST_OPTIONS}
   #
-  def initialize(url, secret = nil, trusted_hosts: nil)
+  def initialize(url, secret = nil, trusted_hosts: nil, request_options: nil)
     @trusted_hosts = trusted_hosts.nil? ? nil : self.class.send(:_normalize_trusted_hosts, trusted_hosts)
+    @request_options = self.class._normalize_request_options(request_options)
     self.url = url
     self.secret = secret
   end
@@ -313,6 +318,26 @@ class Transloadit::Request
     OpenSSL::HMAC.hexdigest HMAC_ALGORITHM, key, message
   end
 
+  #
+  # Validates timeouts and copies them, leaving out +nil+ values.
+  #
+  # @param  [Hash, nil] options the timeouts in seconds; see {REQUEST_OPTIONS}
+  # @return [Hash]      a frozen copy
+  #
+  def self._normalize_request_options(options)
+    return {}.freeze if options.nil?
+    raise ArgumentError, "request_options must be a Hash" unless options.is_a?(Hash)
+
+    unknown = options.keys - REQUEST_OPTIONS
+    raise ArgumentError, "Unknown request_options: #{unknown.map(&:inspect).join(", ")}" unless unknown.empty?
+
+    options.compact.each do |name, seconds|
+      unless seconds.is_a?(Numeric) && seconds.real? && seconds.finite? && seconds.positive?
+        raise ArgumentError, "#{name} must be a positive number of seconds"
+      end
+    end.freeze
+  end
+
   protected
 
   def url=(value)
@@ -338,7 +363,7 @@ class Transloadit::Request
   end
 
   def connection_for(base_url)
-    Faraday.new(url: base_url) do |connection|
+    Faraday.new(url: base_url, request: @request_options) do |connection|
       connection.request :multipart
       connection.request :url_encoded
       connection.adapter Faraday.default_adapter

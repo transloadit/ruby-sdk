@@ -7,7 +7,7 @@ module Transloadit::Response::Assembly
   attr_accessor :transloadit
 
   def reload!
-    replace Transloadit::Request.new(_validated_status_url).get
+    replace Transloadit::Request.new(_validated_status_url, request_options: transloadit&.request_options).get
   end
 
   def cancel!
@@ -17,7 +17,7 @@ module Transloadit::Response::Assembly
     auth = transloadit.to_hash
     # Separate cancellation attempts must not produce the same signed payload.
     auth[:nonce] = SecureRandom.uuid unless transloadit.secret.to_s.empty?
-    replace Transloadit::Request.new(url, transloadit.secret)
+    replace Transloadit::Request.new(url, transloadit.secret, request_options: transloadit.request_options)
       .delete(params: {auth: auth})
   end
 
@@ -157,7 +157,7 @@ module Transloadit::Response::Assembly
 
   def _reload_with_budget!(budget)
     budget.call
-    replace PollRequest.new(_validated_status_url, &budget).get
+    replace PollRequest.new(_validated_status_url, request_options: transloadit&.request_options, &budget).get
   rescue Transloadit::Exception::RequestFailed => error
     # Faraday may wrap an open timeout in ConnectionFailed.
     cause = error.cause
@@ -169,8 +169,8 @@ module Transloadit::Response::Assembly
   end
 
   class PollRequest < Transloadit::Request
-    def initialize(url, &budget)
-      super(url)
+    def initialize(url, request_options: nil, &budget)
+      super(url, request_options: request_options)
       @budget = budget
     end
 

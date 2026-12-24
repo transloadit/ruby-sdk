@@ -658,6 +658,43 @@ against the global `Transloadit::Request.trusted_hosts` list, so custom or
 development domains used with those helpers must be configured globally rather
 than via per-request `trusted_hosts:`.
 
+### 13. Timeouts
+
+By default, the SDK sets no timeouts of its own. Faraday's global options and the
+HTTP adapter decide; `Net::HTTP` normally allows 60 seconds each to connect, read,
+and write. To set timeouts in seconds for one client, use `request_options`:
+
+```ruby
+transloadit = Transloadit.new(
+  :key             => 'MY_TRANSLOADIT_KEY',
+  :secret          => 'MY_TRANSLOADIT_SECRET',
+  :request_options => { :open_timeout => 10, :timeout => 60 }
+)
+```
+
+- `open_timeout` limits opening the connection.
+- `read_timeout` limits each wait for data from the server.
+- `write_timeout` limits each wait to send data to the server.
+- `timeout` is the fallback for each of these three that is not set.
+
+**A read timeout is not a limit on the total request time.** It restarts whenever
+data arrives, so a slow but steady response can take much longer. The same goes for
+`timeout` and for uploads with `write_timeout`.
+
+The options apply to every request the client makes, including those of its
+Assemblies, Templates, and Assembly responses (`reload!`, `cancel!`, and polling).
+They are copied when the client is created and cannot be changed afterwards. Each
+option you set replaces the same option in `Faraday.default_connection_options`;
+other global options stay in effect. A `read_timeout` set there therefore still wins
+over a client's `timeout`. A `nil` value counts as not set. Unknown names and other
+values that are not positive numbers raise `ArgumentError`.
+
+A timeout raises `Transloadit::Exception::RequestFailed`, with the Faraday error as
+its `cause`. When it uses up the `timeout` of `reload_until_finished!`, that method
+raises `Transloadit::Exception::ReloadTimeout` instead. The SDK does not retry a
+timeout. The API may still have received the request, so a `create!` that timed out
+can have created an <dfn>Assembly</dfn>.
+
 ## Example
 
 A small sample tutorials of using the Transloadit Ruby SDK to optimize an image, encode MP3 audio, add ID3 tags,
