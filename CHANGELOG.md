@@ -1,5 +1,7 @@
 ### Unreleased
 
+- Add `request_options` to `Transloadit.new` to set `open_timeout`, `read_timeout`, `write_timeout`, or `timeout` for every request of that client. Defaults are unchanged (see README section 13).
+
 ### 5.0.0 / 2026-12-21
 
 - BREAKING: Require HTTPS and a configured trusted host for absolute API URLs in `Transloadit::Request` and Assembly `reload!`/`cancel!` status URLs, defaulting `Transloadit::Request.trusted_hosts` to `["*.transloadit.com"]` while preserving relative API paths. Plain `http://`, lookalike suffixes, embedded userinfo, unconfigured ports, and malformed/hostless Assembly status URLs now raise `ArgumentError` before any network request. `Request#url` is now deep-frozen (including for relative paths), so mutating it in place raises `FrozenError`; construct a new `Transloadit::Request` with the updated URL instead. Custom HTTPS endpoints and development domains (`*.transloadit.dev`, `*.transloadit.work`) are opt-in via `Transloadit::Request.trusted_hosts=` (required for Assembly `reload!`/`cancel!`) or per-request `trusted_hosts:` on `Transloadit::Request.new` (see README section 12).
