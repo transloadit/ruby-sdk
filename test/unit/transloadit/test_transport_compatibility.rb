@@ -222,4 +222,105 @@ describe "Faraday transport compatibility" do
     _(error.message).must_equal "Transloadit request failed"
     _(error.cause).must_be_kind_of Faraday::ConnectionFailed
   end
+
+  describe "request options" do
+    before do
+      @status_url = "https://api2-test.transloadit.com/assemblies/assembly-id"
+      stub_request(:any, /\Ahttps:\/\/api2(-test)?\.transloadit\.com\//)
+        .to_return(status: 200, body: JSON.dump(ok: "ASSEMBLY_EXECUTING", assembly_ssl_url: @status_url))
+    end
+
+    # Keep the real Faraday adapter and observe the Net::HTTP settings just before WebMock.
+    def observe_timeouts
+      calls = []
+      adapter = Faraday::Adapter::NetHttp.method(:new)
+      build = proc do |*args|
+        adapter.call(*args) { |http| calls << [http.open_timeout, http.read_timeout, http.write_timeout] }
+      end
+      with_singleton_method(Faraday::Adapter::NetHttp, :new, build) { yield }
+      calls
+    end
+
+    it "reach the transport for every request a client makes" do
+      client = Transloadit.new(key: "key", secret: "secret", request_options: {open_timeout: 3, timeout: 7})
+      assembly = client.assembly
+      template = client.template
+      response = nil
+      requests = [
+        -> { response = assembly.create!(StringIO.new("upload")) },
+        -> { response.reload! },
+        -> { response.cancel! },
+        -> { assembly.list },
+        -> { assembly.get("id").reload! },
+        -> { assembly.replay("id").cancel! },
+        -> { assembly.get_notifications },
+        -> { assembly.replay_notification("id") },
+        -> { template.create(name: "name") },
+        -> { template.list },
+        -> { template.get("id") },
+        -> { template.update("id") },
+        -> { template.delete("id") },
+        -> { client.bill }
+      ]
+
+      requests.each do |request|
+        calls = observe_timeouts(&request)
+        _(calls).wont_be_empty
+        _(calls.uniq).must_equal [[3, 7, 7]]
+      end
+    end
+
+    it "apply to polling, within its remaining time" do
+      client = Transloadit.new(key: "key", request_options: {open_timeout: 3, timeout: 70})
+      response = client.assembly.get("id")
+      response.define_singleton_method(:sleep) { |_| }
+
+      calls = observe_timeouts do
+        assert_raises(Transloadit::Exception::ReloadLimitReached) { response.reload_until_finished!(tries: 1) }
+        assert_raises(Transloadit::Exception::ReloadLimitReached) do
+          response.reload_until_finished!(tries: 1, timeout: 30)
+        end
+      end
+
+      _(calls.first).must_equal [3, 70, 70]
+      _(calls.last.first).must_equal 3
+      _(calls.last.drop(1).all? { |seconds| seconds.between?(1, 30) }).must_equal true
+    end
+
+    it "keep the transport defaults and other clients unchanged" do
+      defaults = observe_timeouts { Transloadit::Request.new("/").get }
+      Transloadit.new(key: "key", request_options: {timeout: 7}).bill
+      client = Transloadit.new(key: "key")
+
+      _(client.request_options).must_equal({})
+      _(observe_timeouts { client.bill }).must_equal defaults
+      _(Faraday.default_connection_options.request.timeout).must_be_nil
+    end
+
+    it "override Faraday's global options key by key" do
+      globals = Faraday::ConnectionOptions.from(request: {open_timeout: 2, timeout: 20})
+      with_singleton_method(Faraday, :default_connection_options, proc { globals }) do
+        client = Transloadit.new(key: "key", request_options: {timeout: 7, open_timeout: nil})
+        _(observe_timeouts { client.bill }).must_equal [[2, 7, 7]]
+      end
+      _(globals.request.timeout).must_equal 20
+    end
+
+    it "are copied from the caller and frozen" do
+      options = {timeout: 7}
+      client = Transloadit.new(key: "key", request_options: options)
+      options[:timeout] = 1
+
+      _(options).wont_be :frozen?
+      _(client.request_options).must_equal({timeout: 7})
+      _(client.request_options).must_be :frozen?
+    end
+
+    it "reject unknown names and invalid durations" do
+      [{proxy: "http://localhost"}, {"timeout" => 1}, {timeout: 0}, {timeout: "10"}, {timeout: Float::NAN}, 10].each do |options|
+        assert_raises(ArgumentError) { Transloadit.new(key: "key", request_options: options) }
+        assert_raises(ArgumentError) { Transloadit::Request.new("/", request_options: options) }
+      end
+    end
+  end
 end

@@ -68,6 +68,7 @@ class Transloadit::ApiModel
       params = {params: params} if ["post", "put", "delete"].include? method
       params.merge!(extra_params) unless extra_params.nil?
     end
-    Transloadit::Request.new(path, transloadit.secret).public_send(method, params)
+    Transloadit::Request.new(path, transloadit.secret, request_options: transloadit.request_options)
+      .public_send(method, params)
   end
 end

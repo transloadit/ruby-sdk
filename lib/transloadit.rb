@@ -34,6 +34,9 @@ class Transloadit
 
   attr_accessor :max_size
 
+  # @return [Hash] the frozen timeouts used for every request of this instance
+  attr_reader :request_options
+
   #
   # Creates a new instance of the Transloadit API.
   #
@@ -44,12 +47,22 @@ class Transloadit
   # @option options [String] :secret your auth secret from the
   #   {credentials}[https://transloadit.com/accounts/credentials] page, for
   #   signing requests (optional)
+  # @option options [Hash] :request_options timeouts in seconds for every
+  #   request of this instance: :open_timeout, :read_timeout, :write_timeout,
+  #   and :timeout for those not given; none limits the total request time
+  #   (optional)
   #
   def initialize(options = {})
     self.key = options[:key]
     self.secret = options[:secret]
     self.duration = options[:duration] || 5 * 60
     self.max_size = options[:max_size]
+    # Load the HTTP client only when there are options to check.
+    @request_options = if options[:request_options].nil?
+      {}.freeze
+    else
+      Transloadit::Request._normalize_request_options(options[:request_options])
+    end
 
     _ensure_key_provided
   end
@@ -150,7 +163,7 @@ class Transloadit
     month = format "%02d", month
     path = "bill/#{year}-#{month}"
 
-    Transloadit::Request.new(path, secret).get({auth: to_hash})
+    Transloadit::Request.new(path, secret, request_options: request_options).get({auth: to_hash})
   end
 
   #
