@@ -21,6 +21,7 @@ Gem::Specification.new do |gem|
   gem.files = `git ls-files`.split("\n")
   # A worktree or container without the real .git makes git ls-files empty; never publish an empty gem.
   raise "transloadit.gemspec: git ls-files returned no files; build from a full git checkout" if gem.files.empty?
+  gem.files.reject! { |file| file.start_with?("scripts/api_coverage") }
   gem.require_paths = %w[lib]
 
   gem.add_dependency "faraday", ">= 2.0", "< 3.0"

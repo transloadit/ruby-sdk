@@ -32,6 +32,10 @@ Set `COVERAGE=0` to skip coverage instrumentation if desired:
 COVERAGE=0 bundle exec rake test
 ```
 
+## API Coverage
+
+`scripts/api_coverage.rb` runs a sample call for every public method that sends a request and compares the results with the [public OpenAPI document](https://api2.transloadit.com/openapi.json). Set `TRANSLOADIT_OPENAPI` to use a local copy. It fails when a public method has no sample call or stated reason, or when the result differs from `scripts/api_coverage_baseline.txt`. Run it with `bundle exec ruby scripts/api_coverage.rb`, and add `--update` to accept the new result.
+
 ## Docker Workflow
 
 The repository ships with a helper that runs tests inside a reproducible Docker image:
