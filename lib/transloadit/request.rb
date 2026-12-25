@@ -338,6 +338,23 @@ class Transloadit::Request
     end.freeze
   end
 
+  #
+  # Escapes a caller-supplied value as exactly one segment of a request path.
+  # Keeps every character that RFC 3986 allows in a segment, because the API
+  # matches Template names on the raw path.
+  #
+  # @param  [#to_s] value   the ID or other value to put in the path
+  # @return [String]        the escaped segment
+  # @raise  [ArgumentError] if the value is empty, "." or "..", also when percent-encoded,
+  #   because HTTP clients normalize these
+  #
+  def self._escape_path_segment(value)
+    segment = value.to_s.b
+    raise ArgumentError, "Invalid ID in request path: #{value.inspect}" if segment.match?(/\A(?:\.|%2e){0,2}\z/i)
+
+    segment.gsub(/[^A-Za-z0-9\-._~!$&'()*+,;=:@]/n) { |byte| format("%%%02X", byte.ord) }
+  end
+
   protected
 
   def url=(value)
