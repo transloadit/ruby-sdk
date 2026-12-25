@@ -1,7 +1,11 @@
 ### Unreleased
 
-- IDs are now escaped in request addresses.
-- `reload!`, `reload_until_finished!` and `cancel!` now only request Assembly URLs at the Transloadit API. Signed requests to a full URL now need HTTPS at a subdomain of `transloadit.com`. Add other hosts to `Transloadit::Request.trusted_hosts`.
+### 4.2.3 / 2026-12-28
+
+- IDs are now escaped in request addresses. An empty ID, `.` and `..` raise an `ArgumentError`. Pass IDs unescaped: an ID that you escaped yourself is now escaped twice.
+- `reload!`, `reload_until_finished!` and `cancel!` now only request `/assemblies/<Assembly ID>`, with an ID of 32 characters `a-z` and `0-9`, at `api2.transloadit.com`, `api2-<name>.transloadit.com` or `api2.<name>.transloadit.com`. Other or missing Assembly URLs raise an `ArgumentError` before any request. The SDK always requests these hosts over HTTPS, and `api2.<name>` as `api2-<name>`, which the certificate covers. Update stubs or recorded requests in your tests that use the `api2.<name>` hosts.
+- `Transloadit::Request` with a full URL and a secret now needs HTTPS at a subdomain of `transloadit.com`, without a username or another port. Others raise an `ArgumentError` before any request. Relative paths and requests without a secret work as before.
+- If you use your own API server or proxy, add its host, with the port if that is not 443: `Transloadit::Request.trusted_hosts += ["api2.example.test:8443"]`. It needs HTTPS. The setting has the same name and default as in version 5 (see README section 12). If your app replaces `Transloadit::Request::API_ENDPOINT` instead, that scheme and host keep working without this setting, also over HTTP.
 
 ### 4.2.2 / 2026-12-17
 
