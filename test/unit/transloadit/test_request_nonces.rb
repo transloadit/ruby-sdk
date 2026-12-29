@@ -38,7 +38,7 @@ describe "Request nonces" do
       @sent.clear
       with_singleton_method(Time, :now, proc { fixed_time }) { 2.times { request.call } }
 
-      nonces = sent_params.map { |params| params.dig("auth", "nonce") }
+      nonces = sent_params.map { |params| params["nonce"] }
       nonces.each { |nonce| assert_match(/\A[0-9a-f-]{36}\z/, nonce, name) }
       assert_equal 2, nonces.uniq.length, name
       @sent.each do |fields|
@@ -55,7 +55,7 @@ describe "Request nonces" do
 
     assembly.create!
 
-    _(sent_params.map { |params| params.dig("auth", "nonce") }.compact.uniq.length).must_equal 2
+    _(sent_params.map { |params| params["nonce"] }.compact.uniq.length).must_equal 2
   end
 
   it "keep the value set by the caller" do
@@ -64,6 +64,7 @@ describe "Request nonces" do
     @client.assembly.create!(auth: auth)
     Transloadit::Request.new("/assemblies", "secret").get("auth" => {"key" => "key", "nonce" => "mine"})
     _(sent_params.map { |params| params.dig("auth", "nonce") }).must_equal %w[mine mine mine]
+    sent_params.each { |params| _(params.keys).wont_include "nonce" }
 
     @sent.clear
     @client.assembly(nonce: "mine").create!
@@ -76,7 +77,7 @@ describe "Request nonces" do
     2.times { Transloadit::Request.new("/assemblies", "secret").post(params: {"auth" => auth}) }
 
     _(sent_params.map { |params| params.dig("auth", "key") }).must_equal %w[other-key other-key]
-    _(sent_params.map { |params| params.dig("auth", "nonce") }.compact.uniq.length).must_equal 2
+    _(sent_params.map { |params| params["nonce"] }.compact.uniq.length).must_equal 2
   end
 
   it "are left out of unsigned requests and to_hash" do
@@ -87,7 +88,10 @@ describe "Request nonces" do
       client.bill
     end
 
-    sent_params.each { |params| _(params["auth"].keys).wont_include "nonce" }
+    sent_params.each do |params|
+      _(params.keys).wont_include "nonce"
+      _(params["auth"].keys).wont_include "nonce"
+    end
     _(@client.to_hash.keys).must_equal %i[key expires]
     _(@client.assembly.to_hash[:auth].keys).must_equal %i[key expires]
   end

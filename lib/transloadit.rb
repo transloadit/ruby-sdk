@@ -289,7 +289,9 @@ class Transloadit
 
     # Sort by UTF-16 code units, like URLSearchParams in JavaScript
     sorted_params = query_params.sort_by do |key, _|
-      key.encode(Encoding::UTF_16BE, invalid: :replace, undef: :replace).b
+      # URI.encode_www_form escapes the bytes, so read binary names as UTF-8 here too
+      name = (key.encoding == Encoding::BINARY) ? key.dup.force_encoding(Encoding::UTF_8) : key
+      name.encode(Encoding::UTF_16BE, invalid: :replace, undef: :replace).b
     end.flat_map do |key, values|
       values.map { |v| URI.encode_www_form([[key, v]]) }
     end.join("&")

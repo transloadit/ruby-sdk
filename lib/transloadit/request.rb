@@ -463,9 +463,9 @@ class Transloadit::Request
   end
 
   #
-  # Adds a fresh nonce to the auth values of a signed request, so that requests
-  # with the same parameters differ. Keeps a nonce set by the caller, in +auth+
-  # or at the top level.
+  # Adds a fresh nonce to the params of a signed request, so that requests with
+  # the same parameters differ. Keeps a nonce set by the caller, at the top level
+  # or in the older place inside +auth+.
   #
   # @param  [Hash] params the params to send
   # @return [Hash] the params, or a copy with a nonce
@@ -473,12 +473,11 @@ class Transloadit::Request
   def with_nonce(params)
     return params if secret.to_s.empty? || !params.is_a?(Hash)
 
-    auth_key = params.key?(:auth) ? :auth : "auth"
-    auth = params[auth_key]
+    auth = params[:auth] || params["auth"]
     return params unless auth.is_a?(Hash)
     return params if [params, auth].any? { |values| values.key?(:nonce) || values.key?("nonce") }
 
-    params.merge(auth_key => auth.merge(nonce: SecureRandom.uuid))
+    params.merge(nonce: SecureRandom.uuid)
   end
 
   #

@@ -217,6 +217,18 @@ describe Transloadit do
       end
     end
 
+    it "sorts binary names as UTF-8" do
+      urls = [["é", "Ω"], ["é".b, "Ω"], ["é", "Ω".b]].map do |names|
+        @transloadit.signed_smart_cdn_url(
+          workspace: "workspace", template: "template", input: "input",
+          url_params: names.to_h { |name| [name, 1] }, expire_at_ms: 1732550672867
+        )
+      end
+
+      assert_match(/%C3%A9=1&%CE%A9=1/, urls.first)
+      assert_equal 1, urls.uniq.length
+    end
+
     it "encodes the workspace, template and auth key like the JavaScript SDK" do
       url = Transloadit.new(key: "my key~(1)*", secret: @auth_secret).signed_smart_cdn_url(
         workspace: "my (app)", template: "it's a+b~*!", input: "a.jpg", expire_at_ms: @expire_at
