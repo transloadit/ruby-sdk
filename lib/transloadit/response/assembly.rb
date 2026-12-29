@@ -1,5 +1,4 @@
 require "transloadit"
-require "securerandom"
 require "timeout"
 
 module Transloadit::Response::Assembly
@@ -14,11 +13,8 @@ module Transloadit::Response::Assembly
     url = _validated_status_url
     return replace Transloadit::Request.new(url).delete unless transloadit
 
-    auth = transloadit.to_hash
-    # Separate cancellation attempts must not produce the same signed payload.
-    auth[:nonce] = SecureRandom.uuid unless transloadit.secret.to_s.empty?
     replace Transloadit::Request.new(url, transloadit.secret, request_options: transloadit.request_options)
-      .delete(params: {auth: auth})
+      .delete(params: {auth: transloadit.to_hash})
   end
 
   def aborted?

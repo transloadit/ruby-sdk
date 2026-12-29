@@ -1,6 +1,7 @@
 ### Unreleased
 
 - Add `request_options` to `Transloadit.new` to set `open_timeout`, `read_timeout`, `write_timeout`, or `timeout` for every request of that client. Defaults are unchanged (see README section 13).
+- Two different requests with the same parameters within one second no longer fail.
 
 ### 5.0.1 / 2026-12-28
 
