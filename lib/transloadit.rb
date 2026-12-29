@@ -3,7 +3,6 @@ require "date"
 require "json"
 require "openssl"
 require "securerandom"
-require "cgi/escape"
 require "uri"
 
 #
@@ -270,9 +269,9 @@ class Transloadit
     raise ArgumentError, "template is required" if template.nil? || template.empty?
     raise ArgumentError, "input is required" if input.nil?
 
-    workspace_slug = CGI.escape(workspace)
-    template_slug = CGI.escape(template)
-    input_field = CGI.escape(input)
+    workspace_slug = _encode_uri_component(workspace)
+    template_slug = _encode_uri_component(template)
+    input_field = _encode_uri_component(input)
 
     expire_at = expire_at_ms || (Time.now.to_i * 1000 + 60 * 60 * 1000) # 1 hour default
 
@@ -288,16 +287,18 @@ class Transloadit
     query_params["auth_key"] = [key]
     query_params["exp"] = [expire_at.to_s]
 
-    # Sort parameters to ensure consistent ordering
-    sorted_params = query_params.sort.flat_map do |key, values|
-      values.map { |v| "#{CGI.escape(key)}=#{CGI.escape(v)}" }
+    # Sort by UTF-16 code units, like URLSearchParams in JavaScript
+    sorted_params = query_params.sort_by do |key, _|
+      key.encode(Encoding::UTF_16BE, invalid: :replace, undef: :replace).b
+    end.flat_map do |key, values|
+      values.map { |v| URI.encode_www_form([[key, v]]) }
     end.join("&")
 
     string_to_sign = "#{workspace_slug}/#{template_slug}/#{input_field}?#{sorted_params}"
 
     signature = OpenSSL::HMAC.hexdigest("sha256", secret, string_to_sign)
 
-    final_params = "#{sorted_params}&sig=#{CGI.escape("sha256:#{signature}")}"
+    final_params = "#{sorted_params}&sig=#{URI.encode_www_form_component("sha256:#{signature}")}"
     "https://#{workspace_slug}.tlcdn.com/#{template_slug}/#{input_field}?#{final_params}"
   end
 
@@ -310,6 +311,16 @@ class Transloadit
     unless key
       raise ArgumentError, "an authentication key must be provided"
     end
+  end
+
+  #
+  # Escapes a path segment like encodeURIComponent in JavaScript.
+  #
+  # @param  [String] value the unescaped segment
+  # @return [String] the escaped segment
+  #
+  def _encode_uri_component(value)
+    value.b.gsub(/[^A-Za-z0-9\-._~!*'()]/n) { |byte| format("%%%02X", byte.ord) }
   end
 
   #
