@@ -217,6 +217,17 @@ describe Transloadit do
       end
     end
 
+    it "replaces reserved parameters" do
+      urls = [{}, {sig: "x"}, {"sig" => ["x", "y"], :auth_key => "x", "exp" => 1}].map do |url_params|
+        @transloadit.signed_smart_cdn_url(
+          workspace: "workspace", template: "template", input: "input",
+          url_params: url_params, expire_at_ms: 1732550672867
+        )
+      end
+
+      assert_equal 1, urls.uniq.length
+    end
+
     it "sorts binary names as UTF-8" do
       urls = [["é", "Ω"], ["é".b, "Ω"], ["é", "Ω".b]].map do |names|
         @transloadit.signed_smart_cdn_url(

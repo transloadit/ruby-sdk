@@ -286,6 +286,7 @@ class Transloadit
 
     query_params["auth_key"] = [key]
     query_params["exp"] = [expire_at.to_s]
+    query_params.delete("sig") # added below
 
     # Sort by UTF-16 code units, like URLSearchParams in JavaScript
     sorted_params = query_params.sort_by do |key, _|
