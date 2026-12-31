@@ -4,6 +4,7 @@ require "faraday"
 require "faraday/multipart"
 require "mime/types"
 require "openssl"
+require "securerandom"
 
 #
 # Wraps requests to the Transloadit API. Ensures all API requests return a
@@ -406,7 +407,7 @@ class Transloadit::Request
     # follows the order of the entries in the returned hash here.
     # See https://github.com/transloadit/ruby-sdk/issues/51
     new_payload = {
-      params: MultiJson.dump(payload[:params])
+      params: MultiJson.dump(with_nonce(payload[:params]))
     }
     sig = signature(new_payload[:params])
     new_payload[:signature] = sig unless sig.nil?
@@ -450,7 +451,7 @@ class Transloadit::Request
     return "" if params.nil?
     return "" if params.respond_to?(:empty?) && params.empty?
 
-    params_in_json = MultiJson.dump(params)
+    params_in_json = MultiJson.dump(with_nonce(params))
     uri_params = URI.encode_www_form_component(params_in_json)
 
     params = {
@@ -459,6 +460,25 @@ class Transloadit::Request
     }
 
     "?" + params.map { |k, v| "#{k}=#{v}" if v }.compact.join("&")
+  end
+
+  #
+  # Adds a fresh nonce to the params of a signed request, so that requests with
+  # the same parameters differ. Keeps a nonce (not a blank one) set by the caller, at the top level
+  # or in the older place inside +auth+.
+  #
+  # @param  [Hash] params the params to send
+  # @return [Hash] the params, or a copy with a nonce
+  #
+  def with_nonce(params)
+    return params if secret.to_s.empty? || !params.is_a?(Hash)
+
+    auth = params[:auth] || params["auth"]
+    return params unless auth.is_a?(Hash)
+    nonces = [params, auth].flat_map { |values| values.values_at(:nonce, "nonce") }
+    return params unless nonces.all? { |nonce| nonce.to_s.empty? }
+
+    params.reject { |name, _| name.to_s == "nonce" }.merge(nonce: SecureRandom.uuid)
   end
 
   #

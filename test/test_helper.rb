@@ -12,6 +12,7 @@ if ENV["COVERAGE"] != "0"
   SimpleCov.formatter = SimpleCov::Formatter::CoberturaFormatter
 end
 
+require "cgi/escape"
 require "minitest/autorun"
 require "transloadit"
 require "vcr"
