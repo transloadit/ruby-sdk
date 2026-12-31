@@ -72,6 +72,17 @@ describe "Request nonces" do
     _(sent_params.first["auth"].keys).wont_include "nonce"
   end
 
+  it "replace blank values set by the caller" do
+    [nil, ""].each do |blank|
+      @client.assembly.list(nonce: blank)
+      @client.assembly.list("nonce" => blank)
+      @client.assembly.list(auth: {key: "key", nonce: blank})
+    end
+
+    _(sent_params.map { |params| params["nonce"].to_s }.uniq.length).must_equal 6
+    sent_params.each { |params| _(params["nonce"].to_s).wont_be_empty }
+  end
+
   it "are added to auth values set by the caller" do
     auth = {"key" => "other-key"}.freeze
     2.times { Transloadit::Request.new("/assemblies", "secret").post(params: {"auth" => auth}) }

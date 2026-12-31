@@ -280,7 +280,7 @@ class Transloadit
       next if value.nil?
       Array(value).each do |val|
         next if val.nil?
-        (query_params[key.to_s] ||= []) << val.to_s
+        (query_params[_to_utf8(key.to_s)] ||= []) << _to_utf8(val.to_s)
       end
     end
 
@@ -290,9 +290,7 @@ class Transloadit
 
     # Sort by UTF-16 code units, like URLSearchParams in JavaScript
     sorted_params = query_params.sort_by do |key, _|
-      # URI.encode_www_form escapes the bytes, so read binary names as UTF-8 here too
-      name = (key.encoding == Encoding::BINARY) ? key.dup.force_encoding(Encoding::UTF_8) : key
-      name.encode(Encoding::UTF_16BE, invalid: :replace, undef: :replace).b
+      key.encode(Encoding::UTF_16BE, invalid: :replace, undef: :replace).b
     end.flat_map do |key, values|
       values.map { |v| URI.encode_www_form([[key, v]]) }
     end.join("&")
@@ -323,7 +321,18 @@ class Transloadit
   # @return [String] the escaped segment
   #
   def _encode_uri_component(value)
-    value.b.gsub(/[^A-Za-z0-9\-._~!*'()]/n) { |byte| format("%%%02X", byte.ord) }
+    _to_utf8(value).b.gsub(/[^A-Za-z0-9\-._~!*'()]/n) { |byte| format("%%%02X", byte.ord) }
+  end
+
+  #
+  # Converts a string to UTF-8. Reads a binary string as UTF-8.
+  #
+  # @param  [String] value the string to convert
+  # @return [String] the string in UTF-8
+  #
+  def _to_utf8(value)
+    return value.dup.force_encoding(Encoding::UTF_8) if value.encoding == Encoding::BINARY
+    value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
   end
 
   #

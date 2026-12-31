@@ -228,6 +228,19 @@ describe Transloadit do
       assert_equal 1, urls.uniq.length
     end
 
+    it "converts strings in other encodings to UTF-8" do
+      urls = ["é", "é".encode("ISO-8859-1"), "é".b].map do |text|
+        @transloadit.signed_smart_cdn_url(
+          workspace: "workspace", template: "template", input: text,
+          url_params: {text => text}, expire_at_ms: 1732550672867
+        )
+      end
+
+      assert_includes urls.first, "/%C3%A9?"
+      assert_includes urls.first, "%C3%A9=%C3%A9"
+      assert_equal 1, urls.uniq.length
+    end
+
     it "sorts binary names as UTF-8" do
       urls = [["é", "Ω"], ["é".b, "Ω"], ["é", "Ω".b]].map do |names|
         @transloadit.signed_smart_cdn_url(
